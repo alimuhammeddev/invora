@@ -7,8 +7,12 @@ import {
   currencyOptions,
   formatCurrencyAmount,
 } from "../../../../lib/currency";
+import { firebaseAuth } from "../../../../lib/firebase";
 import { compressLogo } from "../../../../lib/logos";
-import type { NewInvoiceRecord } from "../../../../lib/invoices";
+import type {
+  InvoiceDraftSuggestion,
+  NewInvoiceRecord,
+} from "../../../../lib/invoices";
 import type { BusinessDetails } from "../../../../lib/userAccount";
 
 type LineItem = {
@@ -29,6 +33,45 @@ type NewInvoiceModalProps = {
 
 const fieldClassName =
   "mt-1.5 h-10 w-full rounded-lg border border-neutral-200 bg-white px-3 text-sm text-neutral-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100";
+
+function localDateInputValue() {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function isInvoiceDraftSuggestion(
+  value: unknown,
+): value is InvoiceDraftSuggestion {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const suggestion = value as Record<string, unknown>;
+  return (
+    typeof suggestion.client === "string" &&
+    typeof suggestion.clientEmail === "string" &&
+    typeof suggestion.clientAddress === "string" &&
+    typeof suggestion.issuedOn === "string" &&
+    typeof suggestion.dueOn === "string" &&
+    typeof suggestion.currency === "string" &&
+    typeof suggestion.paymentTerms === "string" &&
+    typeof suggestion.tax === "number" &&
+    typeof suggestion.discount === "number" &&
+    Array.isArray(suggestion.items) &&
+    suggestion.items.every(
+      (item) =>
+        typeof item === "object" &&
+        item !== null &&
+        !Array.isArray(item) &&
+        typeof item.description === "string" &&
+        typeof item.quantity === "number" &&
+        Number.isInteger(item.quantity) &&
+        item.quantity > 0 &&
+        typeof item.price === "number" &&
+        Number.isFinite(item.price) &&
+        item.price >= 0,
+    )
+  );
+}
 
 export default function NewInvoiceModal({
   open,
@@ -63,14 +106,18 @@ function NewInvoiceModalForm({
   const [client, setClient] = useState("");
   const [clientEmail, setClientEmail] = useState("");
   const [clientAddress, setClientAddress] = useState("");
-  const [issuedOn, setIssuedOn] = useState("");
+  const [issuedOn, setIssuedOn] = useState(localDateInputValue);
   const [dueOn, setDueOn] = useState("");
   const [bank, setBank] = useState("");
   const [account, setAccount] = useState("");
   const [currency, setCurrency] = useState("NGN");
+  const [paymentTerms, setPaymentTerms] = useState("");
   const [currencyQuery, setCurrencyQuery] = useState("");
   const [currencyOpen, setCurrencyOpen] = useState(false);
   const [tax, setTax] = useState("");
+  const [discount, setDiscount] = useState("");
+  const [draftDescription, setDraftDescription] = useState("");
+  const [drafting, setDrafting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [items, setItems] = useState<LineItem[]>([
@@ -124,7 +171,8 @@ function NewInvoiceModalForm({
     0,
   );
   const taxAmount = Number(tax) || 0;
-  const total = subtotal + taxAmount;
+  const discountAmount = Number(discount) || 0;
+  const total = subtotal + taxAmount - discountAmount;
   const fractionDigits = currencyFractionDigits(currency);
   const amountPattern = `[0-9]+([.][0-9]{0,${fractionDigits}})?`;
   const filteredCurrencies = currencyOptions.filter(({ code, name }) =>
@@ -154,8 +202,84 @@ function NewInvoiceModalForm({
     ]);
   };
 
+  const handleAiDraft = async () => {
+    setDrafting(true);
+    setSaveError(null);
+    try {
+      const currentUser = firebaseAuth?.currentUser;
+      if (!currentUser) throw new Error("Sign in to draft an invoice.");
+      const token = await currentUser.getIdToken();
+      const response = await fetch("/api/invoices/draft", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ prompt: draftDescription, issuedOn }),
+      });
+      const result: unknown = await response.json();
+      if (
+        typeof result !== "object" ||
+        result === null ||
+        Array.isArray(result)
+      ) {
+        throw new Error("Could not read the AI invoice draft response.");
+      }
+      const responseBody = result as Record<string, unknown>;
+      if (!response.ok) {
+        throw new Error(
+          typeof responseBody.error === "string"
+            ? responseBody.error
+            : "Could not draft this invoice. Please try again.",
+        );
+      }
+      if (!isInvoiceDraftSuggestion(responseBody.suggestion)) {
+        throw new Error("The AI returned incomplete invoice details.");
+      }
+
+      const suggestion = responseBody.suggestion;
+      if (suggestion.client) setClient(suggestion.client);
+      if (suggestion.clientEmail) setClientEmail(suggestion.clientEmail);
+      if (suggestion.clientAddress) setClientAddress(suggestion.clientAddress);
+      if (suggestion.dueOn) setDueOn(suggestion.dueOn);
+      if (suggestion.paymentTerms) setPaymentTerms(suggestion.paymentTerms);
+      const suggestedCurrency = currencyOptions.some(
+        (option) => option.code === suggestion.currency,
+      )
+        ? suggestion.currency
+        : currency;
+      if (suggestedCurrency !== currency) setCurrency(suggestedCurrency);
+      const digits = currencyFractionDigits(suggestedCurrency);
+      setTax(suggestion.tax.toFixed(digits));
+      setDiscount(suggestion.discount.toFixed(digits));
+      if (suggestion.items.length > 0) {
+        setItems(
+          suggestion.items.map((item, index) => ({
+            id: index + 1,
+            description: item.description,
+            quantity: item.quantity,
+            price: Number(item.price.toFixed(digits)),
+            priceInput: item.price.toFixed(digits),
+          })),
+        );
+      }
+    } catch (error) {
+      setSaveError(
+        error instanceof Error
+          ? error.message
+          : "Could not draft this invoice. Please try again.",
+      );
+    } finally {
+      setDrafting(false);
+    }
+  };
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (discountAmount > subtotal + taxAmount) {
+      setSaveError("Discount cannot be greater than the subtotal plus tax.");
+      return;
+    }
     setSaving(true);
     setSaveError(null);
 
@@ -180,7 +304,9 @@ function NewInvoiceModalForm({
         })),
         subtotal,
         tax: taxAmount,
+        discount: discountAmount,
         amount: total,
+        paymentTerms: paymentTerms.trim(),
         currency,
         bank: bank.trim(),
         account: account.trim(),
@@ -245,6 +371,37 @@ function NewInvoiceModalForm({
         <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
           <div className="grid min-h-0 flex-1 overflow-y-auto lg:grid-cols-[minmax(300px,0.82fr)_minmax(0,1.18fr)]">
             <div className="space-y-6 border-b border-neutral-200 p-5 sm:p-7 lg:overflow-y-auto lg:border-b-0 lg:border-r">
+              <section className="rounded-xl border border-blue-100 bg-blue-50/70 p-4">
+                <label
+                  htmlFor="invoice-ai-description"
+                  className="block text-sm font-semibold text-neutral-900"
+                >
+                  Describe your invoice
+                </label>
+                <p className="mt-1 text-xs leading-5 text-neutral-600">
+                  AI can break project work into practical milestones, estimate a
+                  delivery date, and fill invoice details. Review every field before
+                  saving.
+                </p>
+                <textarea
+                  id="invoice-ai-description"
+                  value={draftDescription}
+                  onChange={(event) => setDraftDescription(event.target.value)}
+                  maxLength={8000}
+                  rows={3}
+                  placeholder="For example: Design work for Acme, 3 days at 500 each, 5% tax, due in 14 days..."
+                  className="mt-3 w-full resize-y rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                />
+                <button
+                  type="button"
+                  onClick={handleAiDraft}
+                  disabled={drafting || saving || !draftDescription.trim()}
+                  className="mt-2 inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-blue-700 px-3 text-xs font-semibold text-white transition hover:bg-blue-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 disabled:cursor-wait disabled:opacity-60"
+                >
+                  {drafting ? "Drafting invoice..." : "Draft with AI"}
+                </button>
+              </section>
+
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
                 <label className="block text-xs font-medium text-neutral-600">
                   Your business
@@ -595,6 +752,15 @@ function NewInvoiceModalForm({
 
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
                 <label className="block text-xs font-medium text-neutral-600">
+                  Payment terms
+                  <input
+                    value={paymentTerms}
+                    onChange={(event) => setPaymentTerms(event.target.value)}
+                    placeholder="e.g. Due within 14 days"
+                    className={fieldClassName}
+                  />
+                </label>
+                <label className="block text-xs font-medium text-neutral-600">
                   Bank
                   <input
                     value={bank}
@@ -629,6 +795,32 @@ function NewInvoiceModalForm({
                               .replace(/\./g, "")
                               .slice(0, fractionDigits)}`;
                       setTax(
+                        normalized.startsWith(".")
+                          ? `0${normalized}`
+                          : normalized,
+                      );
+                    }}
+                    className={fieldClassName}
+                  />
+                </label>
+                <label className="block text-xs font-medium text-neutral-600 sm:col-span-2 lg:col-span-1 xl:col-span-2">
+                  Discount ({currency})
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    pattern={amountPattern}
+                    value={discount}
+                    onChange={(event) => {
+                      const cleaned = event.target.value.replace(/[^\d.]/g, "");
+                      const decimalIndex = cleaned.indexOf(".");
+                      const normalized =
+                        decimalIndex === -1
+                          ? cleaned
+                          : `${cleaned.slice(0, decimalIndex)}.${cleaned
+                              .slice(decimalIndex + 1)
+                              .replace(/\./g, "")
+                              .slice(0, fractionDigits)}`;
+                      setDiscount(
                         normalized.startsWith(".")
                           ? `0${normalized}`
                           : normalized,
@@ -785,6 +977,14 @@ function NewInvoiceModalForm({
                       <span>Tax</span>
                       <span>{formatCurrencyAmount(taxAmount, currency)}</span>
                     </div>
+                    {discountAmount > 0 && (
+                      <div className="flex justify-between gap-3 text-neutral-500">
+                        <span>Discount</span>
+                        <span>
+                          -{formatCurrencyAmount(discountAmount, currency)}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex items-baseline justify-between border-t border-neutral-300 pt-2 font-semibold text-neutral-950">
                       <span>Total</span>
                       <span className="font-serif text-xl tabular-nums">
@@ -804,6 +1004,11 @@ function NewInvoiceModalForm({
                       <p className="mt-1 text-[10px] text-neutral-600">
                         Account: {account || "Not provided"}
                       </p>
+                      {paymentTerms && (
+                        <p className="mt-1 text-[10px] text-neutral-600">
+                          Terms: {paymentTerms}
+                        </p>
+                      )}
                     </div>
                     <div className="sm:text-right">
                       <p className="text-[9px] font-semibold uppercase text-neutral-400">
@@ -851,7 +1056,7 @@ function NewInvoiceModalForm({
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || drafting}
               className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 text-sm font-semibold text-white transition hover:bg-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 disabled:cursor-wait disabled:opacity-70"
             >
               {saving ? "Saving invoice..." : "Create invoice"}

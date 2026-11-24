@@ -33,7 +33,9 @@ export type InvoiceRecord = {
   items: InvoiceLineItem[];
   subtotal: number;
   tax: number;
+  discount?: number;
   amount: number;
+  paymentTerms?: string;
   currency: string;
   bank: string;
   account: string;
@@ -46,6 +48,23 @@ export type NewInvoiceRecord = Omit<
   InvoiceRecord,
   "id" | "status" | "shareId" | "createdAt"
 >;
+
+export type InvoiceDraftSuggestion = {
+  client: string;
+  clientEmail: string;
+  clientAddress: string;
+  issuedOn: string;
+  dueOn: string;
+  items: Array<{
+    description: string;
+    quantity: number;
+    price: number;
+  }>;
+  tax: number;
+  discount: number;
+  currency: string;
+  paymentTerms: string;
+};
 
 export type PublicInvoiceRecord = Omit<
   InvoiceRecord,
@@ -141,7 +160,11 @@ export async function createPublicInvoiceShare(
     items: invoice.items,
     subtotal: invoice.subtotal,
     tax: invoice.tax,
+    ...(invoice.discount !== undefined ? { discount: invoice.discount } : {}),
     amount: invoice.amount,
+    ...(invoice.paymentTerms
+      ? { paymentTerms: invoice.paymentTerms }
+      : {}),
     currency: invoice.currency,
     bank: invoice.bank,
     account: invoice.account,

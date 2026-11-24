@@ -25,9 +25,11 @@ NEXT_PUBLIC_FIREBASE_API_KEY=
 NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=
 NEXT_PUBLIC_FIREBASE_PROJECT_ID=
 NEXT_PUBLIC_FIREBASE_APP_ID=
+GEMINI_API_KEY=
 ```
 
 These `NEXT_PUBLIC_` values are Firebase web client configuration, not service-account credentials.
+Set `GEMINI_API_KEY` to a Gemini API key for AI invoice drafting. Drafting uses Gemini 3.5 Flash-Lite, retries temporary API failures, and falls back to Gemini 3.8 Flash when needed. The key is used only by the server; AI drafts require a signed-in Firebase user and are not saved until you review and create the invoice.
 
 In Firebase Console, enable **Email/Password** and **Google** under Authentication > Sign-in method. Add `localhost` and your deployed hostname to Authentication > Settings > Authorized domains. Restart the development server after changing `.env.local`.
 

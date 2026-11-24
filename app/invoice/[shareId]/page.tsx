@@ -211,6 +211,14 @@ export default function SharedInvoicePage() {
                   <span>Tax</span>
                   <span>{formatCurrencyAmount(invoice.tax, invoice.currency)}</span>
                 </div>
+                {(invoice.discount ?? 0) > 0 && (
+                  <div className="flex justify-between text-neutral-500">
+                    <span>Discount</span>
+                    <span>
+                      -{formatCurrencyAmount(invoice.discount ?? 0, invoice.currency)}
+                    </span>
+                  </div>
+                )}
                 <div className="flex items-baseline justify-between border-t border-neutral-300 pt-3 font-semibold text-neutral-950">
                   <span>Total</span>
                   <span className="font-serif text-3xl">
@@ -236,6 +244,14 @@ export default function SharedInvoicePage() {
                     </span>
                     {invoice.account || "Not provided"}
                   </p>
+                  {invoice.paymentTerms && (
+                    <p>
+                      <span className="mb-1 block text-[10px] font-semibold uppercase text-neutral-400">
+                        Payment terms
+                      </span>
+                      {invoice.paymentTerms}
+                    </p>
+                  )}
                 </div>
               </section>
 

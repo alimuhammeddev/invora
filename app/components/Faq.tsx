@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useId, useState } from "react";
 
 const faqs = [
@@ -141,7 +140,7 @@ export default function FAQ() {
                     }`}
                   >
                     <div className="overflow-hidden">
-                      <p className="px-4 pb-5 pl-13 text-[15px] leading-7 text-slate-600 sm:px-5 sm:pl-15">
+                      <p className="px-4 pb-5 pl-13 text-15 leading-7 text-slate-600 sm:px-5 sm:pl-15">
                         {faq.answer}
                       </p>
                     </div>

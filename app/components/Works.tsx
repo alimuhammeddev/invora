@@ -131,7 +131,7 @@ export default function Works() {
                     {step.title}
                   </h3>
                   <p
-                    className={`mt-3 text-[15px] leading-7 sm:mt-4 sm:text-lg sm:leading-8 ${
+                    className={`mt-3 text-15 leading-7 sm:mt-4 sm:text-lg sm:leading-8 ${
                       last ? "text-blue-100" : "text-slate-600"
                     }`}
                   >

@@ -5,14 +5,14 @@ import { useId, useState } from "react";
 
 const faqs = [
   {
-    question: "Is it really free to start?",
+    question: "Do I need a credit card to start?",
     answer:
-      "Yes. You can create and send invoices on the free plan without adding a credit card. Upgrade only when you need more.",
+      "No. Sign up with your email or Google and start creating invoices straight away.",
   },
   {
-    question: "Can I add my logo to invoices?",
+    question: "Can I add my logo and brand colours?",
     answer:
-      "Yes. Upload your business logo when creating an invoice, and it will appear on the finished invoice.",
+      "Yes. Save up to three logos for each business, choose an accent colour and pick a Classic or Modern layout. The live preview shows exactly what your client will see.",
   },
   {
     question: "Can clients view an invoice without an account?",
@@ -25,14 +25,19 @@ const faqs = [
       "Yes. Pick a currency for each invoice, so you can bill clients anywhere without converting amounts by hand.",
   },
   {
-    question: "How do I know when an invoice has been paid?",
+    question: "How does the AI assistant work?",
     answer:
-      "Your dashboard shows every invoice as paid, pending or overdue, and you are notified as soon as a status changes.",
+      "Describe the job in plain words, such as who it's for, what you did and the price. Invora drafts the invoice for you to review. Nothing is saved or sent until you confirm it.",
   },
   {
-    question: "Can I cancel at any time?",
+    question: "How do I know when an invoice has been paid?",
     answer:
-      "Yes. There are no contracts, and you can cancel from your account settings whenever you like. Your past invoices stay available to download.",
+      "Mark an invoice as paid when the money arrives. Your dashboard shows every invoice as paid, open or overdue, flags overdue ones automatically, and records each change in your notifications.",
+  },
+  {
+    question: "Can I run more than one business?",
+    answer:
+      "Yes. Add several businesses to one account, each with its own name, logos, colours and payment details, and switch between them in a click.",
   },
 ];
 

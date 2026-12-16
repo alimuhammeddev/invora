@@ -1,10 +1,176 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,100..1000&display=swap');
-
 @import "tailwindcss";
 
-body {
-  font-family: "DM Sans", sans-serif;
+/* ---------- Invora design tokens ---------- */
+
+@theme {
+  --font-sans: var(--font-dm-sans), ui-sans-serif, system-ui, sans-serif;
+
+  /* Brand indigo, taken from the Invora mark */
+  --color-brand-50: #f1f3ff;
+  --color-brand-100: #e3e7ff;
+  --color-brand-200: #ccd3ff;
+  --color-brand-300: #a6b1ff;
+  --color-brand-400: #7886fb;
+  --color-brand-500: #5465f5;
+  --color-brand-600: #3d4deb;
+  --color-brand-700: #303dcf;
+  --color-brand-800: #2933a6;
+  --color-brand-900: #262f83;
+
+  /* In-between type sizes used by the app (text-13 = 13px, and so on) */
+  --text-9: 0.5625rem;
+  --text-10: 0.625rem;
+  --text-11: 0.6875rem;
+  --text-13: 0.8125rem;
+  --text-15: 0.9375rem;
+  --text-26: 1.625rem;
+  --text-28: 1.75rem;
+
+  /* Navy ink from the wordmark */
+  --color-ink: #0b1533;
+
+  /* Chart series (validated for colour-vision deficiency) */
+  --color-series-invoiced: #0891b2;
+  --color-series-collected: #3d4deb;
+  --color-status-paid: #059669;
+  --color-status-open: #d97706;
+  --color-status-overdue: #e11d48;
+
+  --animate-fade-up: fade-up 320ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  --animate-fade-in: fade-in 200ms ease-out both;
+  --animate-pop-in: pop-in 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-slide-in-right: slide-in-right 260ms cubic-bezier(0.2, 0.8, 0.2, 1)
+    both;
+  --animate-slide-up: slide-up 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-shimmer: shimmer 1.6s linear infinite;
+
+  @keyframes fade-up {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @keyframes pop-in {
+    from {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.98);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes slide-in-right {
+    from {
+      transform: translateX(24px);
+      opacity: 0;
+    }
+    to {
+      transform: none;
+      opacity: 1;
+    }
+  }
+  @keyframes slide-up {
+    from {
+      transform: translateY(16px);
+      opacity: 0;
+    }
+    to {
+      transform: none;
+      opacity: 1;
+    }
+  }
+  @keyframes shimmer {
+    from {
+      background-position: 200% 0;
+    }
+    to {
+      background-position: -200% 0;
+    }
+  }
 }
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    color: var(--color-ink);
+    background: #fff;
+  }
+
+  ::selection {
+    background: var(--color-brand-100);
+    color: var(--color-ink);
+  }
+
+  /*
+   * A grid with no column template gets an implicit "auto" column that grows
+   * to fit its widest child, so a wide table inside an overflow-x-auto box
+   * pushed the whole page past the phone screen. Default every grid to one
+   * column that can shrink; any grid-cols-* utility still overrides this.
+   */
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/*
+ * Large screens: text in the signed-in app and its dialogs runs about 1-2px
+ * larger. Only type sizes change; spacing and the landing pages stay as they are.
+ */
+@media (width >= 64rem) {
+  html:has([data-app-shell]) {
+    --text-9: 0.625rem;
+    --text-10: 0.6875rem;
+    --text-11: 0.75rem;
+    --text-xs: 0.8125rem;
+    --text-13: 0.875rem;
+    --text-sm: 0.9375rem;
+    --text-15: 1rem;
+    --text-base: 1.0625rem;
+    --text-lg: 1.1875rem;
+    --text-xl: 1.3125rem;
+    --text-2xl: 1.625rem;
+    --text-26: 1.75rem;
+    --text-28: 1.875rem;
+  }
+}
+
+@utility skeleton {
+  border-radius: 0.375rem;
+  background: linear-gradient(90deg, #eef0f4 0%, #f6f7f9 40%, #eef0f4 80%);
+  background-size: 200% 100%;
+  animation: var(--animate-shimmer);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+/* ---------- Print: only the invoice document ---------- */
 
 @media print {
   @page {
@@ -18,13 +184,9 @@ body {
 
   .invoice-print,
   .invoice-print * {
+    visibility: visible !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
-  }
-
-  .invoice-print,
-  .invoice-print * {
-    visibility: visible !important;
   }
 
   .invoice-print {
@@ -32,8 +194,10 @@ body {
     inset: 0 auto auto 0 !important;
     width: 100% !important;
     max-width: none !important;
+    margin: 0 !important;
     padding: 14mm !important;
     border: 0 !important;
+    border-radius: 0 !important;
     box-shadow: none !important;
     background-color: #fff !important;
   }

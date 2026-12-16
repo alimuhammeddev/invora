@@ -13,6 +13,10 @@ service cloud.firestore {
         || get(profile).data.accountStatus == 'active';
     }
 
+    function canWrite(userId) {
+      return ownsAccount(userId) && accountIsActive(userId);
+    }
+
     function hasRequiredBusinessDetails(userId) {
       let profile = /databases/$(database)/documents/users/$(userId);
       return exists(profile)
@@ -22,6 +26,18 @@ service cloud.firestore {
         && get(profile).data.businessDetails.name.matches('.*\\S.*')
         && get(profile).data.businessDetails.address is string
         && get(profile).data.businessDetails.address.matches('.*\\S.*');
+    }
+
+    function userInvoice(userId, invoiceId) {
+      return /databases/$(database)/documents/users/$(userId)/invoices/$(invoiceId);
+    }
+
+    // The public copy must equal the owner's invoice, minus private fields.
+    function matchesOwnerInvoice(shareId, publicInvoice) {
+      let owner = getAfter(userInvoice(request.auth.uid, publicInvoice.id)).data;
+      return owner.shareId == shareId
+        && owner.diff(publicInvoice).affectedKeys()
+          .hasOnly(['id', 'clientEmail', 'shareId', 'createdAt']);
     }
 
     match /users/{userId} {
@@ -38,14 +54,14 @@ service cloud.firestore {
         );
 
       match /notifications/{notificationId} {
-        allow read: if ownsAccount(userId) && accountIsActive(userId);
-        allow create: if ownsAccount(userId)
-          && accountIsActive(userId)
+        allow read: if canWrite(userId);
+        allow create: if canWrite(userId)
           && request.resource.data.keys().hasOnly([
             'type', 'title', 'message', 'invoiceId', 'invoiceNumber', 'read', 'createdAt'
           ])
           && request.resource.data.type in [
-            'invoice_created', 'invoice_paid', 'invoice_overdue'
+            'invoice_created', 'invoice_sent', 'invoice_paid', 'invoice_overdue',
+            'invoice_updated', 'invoice_deleted', 'client_added', 'business_added'
           ]
           && request.resource.data.title is string
           && request.resource.data.message is string
@@ -53,24 +69,22 @@ service cloud.firestore {
           && request.resource.data.invoiceNumber is string
           && request.resource.data.read == false
           && request.resource.data.createdAt == request.time;
-        allow update: if ownsAccount(userId)
-          && accountIsActive(userId)
+        allow update: if canWrite(userId)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
           && request.resource.data.read == true;
-        allow delete: if false;
+        allow delete: if canWrite(userId);
       }
 
       match /invoices/{invoiceId} {
-        allow read, delete: if ownsAccount(userId) && accountIsActive(userId);
-        allow create: if ownsAccount(userId)
-          && accountIsActive(userId)
+        allow read, delete: if canWrite(userId);
+        allow create: if canWrite(userId)
           && hasRequiredBusinessDetails(userId)
           && request.resource.data.status == 'unpaid';
-        allow update: if ownsAccount(userId)
-          && accountIsActive(userId)
+        allow update: if canWrite(userId)
           && (
+            // Status changes (with the payment date when marked paid)
             (
-              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paidAt'])
               && (
                 (resource.data.status == 'unpaid'
                   && request.resource.data.status in ['paid', 'overdue'])
@@ -79,13 +93,44 @@ service cloud.firestore {
                 || (resource.data.status == 'paid'
                   && request.resource.data.status == 'paid')
               )
+              && (!('paidAt' in request.resource.data)
+                || request.resource.data.paidAt == request.time
+                || request.resource.data.paidAt == resource.data.paidAt)
             )
+            // Sharing
             || (
               request.resource.data.diff(resource.data).affectedKeys().hasOnly(['shareId'])
               && !('shareId' in resource.data)
               && request.resource.data.shareId is string
             )
+            // Recording that the invoice was sent
+            || (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sentAt'])
+              && request.resource.data.sentAt == request.time
+            )
+            // Editing an invoice that has not been paid
+            || (
+              resource.data.status in ['unpaid', 'overdue']
+              && request.resource.data.status in ['unpaid', 'overdue']
+              && !request.resource.data.diff(resource.data).affectedKeys()
+                .hasAny(['createdAt', 'shareId', 'paidAt', 'sentAt'])
+              && request.resource.data.updatedAt == request.time
+            )
           );
+      }
+
+      match /clients/{clientId} {
+        allow read, delete: if canWrite(userId);
+        allow create, update: if canWrite(userId)
+          && request.resource.data.name is string
+          && request.resource.data.name.matches('.*\\S.*');
+      }
+
+      match /businesses/{businessId} {
+        allow read, delete: if canWrite(userId);
+        allow create, update: if canWrite(userId)
+          && request.resource.data.name is string
+          && request.resource.data.address is string;
       }
     }
 
@@ -100,17 +145,17 @@ service cloud.firestore {
         && !('clientEmail' in request.resource.data.invoice)
         && !('shareId' in request.resource.data.invoice)
         && !('createdAt' in request.resource.data.invoice)
-        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/invoices/$(request.resource.data.invoice.id))
-        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/invoices/$(request.resource.data.invoice.id)).data.shareId == shareId
-        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/invoices/$(request.resource.data.invoice.id)).data.diff(request.resource.data.invoice).affectedKeys().hasOnly(['id', 'clientEmail', 'shareId', 'createdAt']);
+        && existsAfter(userInvoice(request.auth.uid, request.resource.data.invoice.id))
+        && matchesOwnerInvoice(shareId, request.resource.data.invoice);
       allow update: if request.auth != null
         && accountIsActive(request.auth.uid)
         && resource.data.invoice.id is string
-        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/invoices/$(resource.data.invoice.id)).data.shareId == shareId
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['invoice'])
-        && request.resource.data.invoice.diff(resource.data.invoice).affectedKeys().hasOnly(['status'])
-        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/invoices/$(resource.data.invoice.id)).data.status == request.resource.data.invoice.status;
-      allow delete: if false;
+        && request.resource.data.keys().hasOnly(['invoice'])
+        && request.resource.data.invoice.id == resource.data.invoice.id
+        && !('clientEmail' in request.resource.data.invoice)
+        && matchesOwnerInvoice(shareId, request.resource.data.invoice);
+      allow delete: if request.auth != null
+        && get(userInvoice(request.auth.uid, resource.data.invoice.id)).data.shareId == shareId;
     }
   }
 }

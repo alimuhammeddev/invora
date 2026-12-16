@@ -46,9 +46,9 @@ export default function Hero() {
           </h1>
 
           <p className="mx-auto mt-7 max-w-4xl md:text-lg text-base leading-8 text-slate-600">
-            Create branded invoices in multiple currencies, share them with a
-            secure link, and track each one from unpaid to paid or overdue in
-            your Invora dashboard.
+            Create branded invoices in any currency, or draft them with AI in a
+            sentence. Share them with a secure link and track each one from open
+            to paid or overdue in your Invora dashboard.
           </p>
 
           <div className="mt-10 flex flex-col justify-center gap-3 sm:flex-row">
@@ -79,8 +79,9 @@ export default function Hero() {
 
           <ul className="mt-12 flex flex-wrap items-center justify-center gap-x-8 gap-y-3 text-sm text-slate-600">
             {[
+              "AI invoice drafting",
               "Multiple currencies",
-              "Shareable invoice links",
+              "Shareable links and PDFs",
               "Paid and overdue tracking",
             ].map((text) => (
               <li key={text} className="flex items-center gap-2.5">

@@ -13,10 +13,10 @@ const columns = [
     ],
   },
   {
-    title: "Company",
+    title: "Account",
     links: [
-      { label: "About", href: "/#about" },
-      { label: "Contact", href: "/#contact" },
+      { label: "Create an account", href: "/signup" },
+      { label: "Log in", href: "/login" },
     ],
   },
 ];

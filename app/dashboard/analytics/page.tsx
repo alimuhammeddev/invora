@@ -1,519 +1,381 @@
 "use client";
 
-import { FirebaseError } from "firebase/app";
-import { onAuthStateChanged } from "firebase/auth";
-import { useEffect, useState } from "react";
-import { formatCurrencyAmount } from "../../../lib/currency";
-import { firebaseAuth, firebaseSetupMessage } from "../../../lib/firebase";
-import { useMinimumLoadingTime } from "../../../lib/useMinimumLoadingTime";
+import { BarChart3, Info, Plus } from "lucide-react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
-  subscribeToUserInvoices,
-  type InvoiceRecord,
-} from "../../../lib/invoices";
+  issueDate,
+  paymentDate,
+  paymentPerformance,
+  percentChange,
+  revenueSeries,
+  sumAmounts,
+  topClients,
+  type Granularity,
+} from "../../../lib/analytics";
+import { formatMoney, plural } from "../../../lib/format";
+import type { InvoiceRecord } from "../../../lib/invoices";
+import { RankedBars, RevenueChart, SegmentBar } from "../../components/charts";
+import {
+  ButtonLink,
+  Card,
+  CardHeader,
+  EmptyState,
+  ErrorNotice,
+  PageHeader,
+  Segmented,
+  Trend,
+} from "../../components/ui/primitives";
+import {
+  CurrencyPicker,
+  PageSkeleton,
+  ScopeToggle,
+  useReportingCurrency,
+} from "../components/shared";
+import { useWorkspace } from "../workspace";
 
-type WeeklyPeriod = "current" | "previous";
+type Period = "30d" | "90d" | "12m" | "ytd" | "all";
 
-function getInvoiceDate(invoice: InvoiceRecord) {
-  const date = new Date(`${invoice.issuedOn}T00:00:00`);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
+const periodLabels: Record<Period, string> = {
+  "30d": "30 days",
+  "90d": "90 days",
+  "12m": "12 months",
+  ytd: "Year to date",
+  all: "All time",
+};
 
-function monthValue(date: Date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
-}
-
-function summarizeAmounts(invoices: InvoiceRecord[], currencies = invoices) {
-  const totals = new Map<string, number>(
-    currencies.map((invoice) => [invoice.currency, 0] as const),
-  );
-  for (const invoice of invoices) {
-    totals.set(
-      invoice.currency,
-      (totals.get(invoice.currency) ?? 0) + invoice.amount,
-    );
+function periodRange(period: Period, invoices: InvoiceRecord[], now = new Date()) {
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  let start: Date;
+  if (period === "30d") start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 30);
+  else if (period === "90d") start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 90);
+  else if (period === "12m") start = new Date(now.getFullYear(), now.getMonth() - 11, 1);
+  else if (period === "ytd") start = new Date(now.getFullYear(), 0, 1);
+  else {
+    const earliest = invoices
+      .map(issueDate)
+      .filter((date): date is Date => date !== null)
+      .sort((a, b) => a.getTime() - b.getTime())[0];
+    start = earliest ?? new Date(now.getFullYear(), 0, 1);
   }
-  return [...totals].map(([currency, amount]) => ({ currency, amount }));
+  const length = end.getTime() - start.getTime();
+  const previousStart = new Date(start.getTime() - length);
+  return { start, end, previousStart };
 }
 
-function AnalyticsSkeleton() {
+function chartShape(period: Period, start: Date, now = new Date()): [Granularity, number] {
+  if (period === "30d") return ["week", 5];
+  if (period === "90d") return ["week", 13];
+  if (period === "12m") return ["month", 12];
+  if (period === "ytd") return ["month", now.getMonth() + 1];
+  const years = now.getFullYear() - start.getFullYear() + 1;
+  return years <= 1 ? ["month", now.getMonth() + 1] : years <= 2 ? ["month", 24] : ["year", Math.min(years, 10)];
+}
+
+const within = (date: Date | null, start: Date, end: Date) =>
+  date !== null && date >= start && date < end;
+
+function Stat({
+  label,
+  value,
+  detail,
+}: {
+  label: string;
+  value: string;
+  detail: ReactNode;
+}) {
   return (
-    <section
-      aria-label="Loading analytics"
-      aria-busy="true"
-      className="mx-auto space-y-7"
-    >
-      <header className="space-y-3">
-        <div className="h-9 w-44 animate-pulse rounded bg-neutral-200" />
-        <div className="h-5 w-80 max-w-full animate-pulse rounded bg-neutral-100" />
-      </header>
-
-      <section className="grid gap-5 lg:grid-cols-[1.1fr_0.9fr]">
-        <article className="rounded-3xl bg-blue-600 p-6 sm:p-8">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="space-y-3">
-              <div className="h-3 w-28 animate-pulse rounded bg-blue-400/70" />
-              <div className="h-6 w-36 animate-pulse rounded bg-white/25" />
-              <div className="h-4 w-32 animate-pulse rounded bg-blue-400/70" />
-            </div>
-            <div className="h-10 w-36 animate-pulse rounded-lg bg-white/15" />
-          </div>
-          <div className="mt-6 h-9 w-44 animate-pulse rounded bg-white/25" />
-          <div className="mt-3 h-4 w-28 animate-pulse rounded bg-blue-400/70" />
-          <div className="mt-7 grid h-16 grid-cols-7 items-end gap-2 border-b border-white/15 pb-1">
-            {[0, 1, 2, 3, 4, 5, 6].map((item) => (
-              <div key={item} className="flex h-full flex-col justify-end gap-2">
-                <div
-                  className="w-full animate-pulse rounded-t-sm bg-white/70"
-                  style={{ height: `${24 + ((item * 19) % 60)}%` }}
-                />
-                <div className="mx-auto h-3 w-5 animate-pulse rounded bg-blue-400/70" />
-              </div>
-            ))}
-          </div>
-        </article>
-
-        <article className="overflow-hidden rounded-3xl border border-blue-100 bg-white">
-          <div className="h-1.5 bg-blue-600" />
-          <div className="flex flex-col gap-5 p-6 sm:flex-row sm:items-center sm:justify-between sm:p-8">
-            <div className="flex items-center gap-3">
-              <div className="h-11 w-11 shrink-0 animate-pulse rounded-xl bg-blue-50" />
-              <div className="space-y-2">
-                <div className="h-3 w-20 animate-pulse rounded bg-blue-100" />
-                <div className="h-5 w-36 animate-pulse rounded bg-neutral-200" />
-                <div className="h-3 w-28 animate-pulse rounded bg-neutral-100" />
-              </div>
-            </div>
-            <div className="h-10 w-40 animate-pulse rounded-lg bg-neutral-100" />
-          </div>
-          <div className="border-t border-blue-100 bg-blue-50/50 px-6 py-6 sm:px-8">
-            <div className="h-4 w-40 animate-pulse rounded bg-neutral-200" />
-            <div className="mt-3 h-9 w-44 animate-pulse rounded bg-blue-100" />
-            <div className="mt-5 flex items-center gap-2 border-t border-blue-100 pt-4">
-              <div className="h-2 w-2 animate-pulse rounded-full bg-blue-300" />
-              <div className="h-4 w-28 animate-pulse rounded bg-neutral-200" />
-            </div>
-          </div>
-        </article>
-      </section>
-
-      <section className="rounded-2xl border border-neutral-200 bg-white p-6 sm:p-7">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-          <div className="space-y-2">
-            <div className="h-5 w-52 animate-pulse rounded bg-neutral-200" />
-            <div className="h-4 w-44 animate-pulse rounded bg-neutral-100" />
-          </div>
-          <div className="h-4 w-28 animate-pulse rounded bg-neutral-100" />
-        </div>
-        <div className="mt-6 grid h-44 grid-cols-5 items-end gap-3 border-b border-neutral-200 px-1 sm:gap-5">
-          {[0, 1, 2, 3, 4].map((item) => (
-            <div
-              key={item}
-              className="flex h-full min-w-0 flex-col items-center justify-end gap-2"
-            >
-              <div className="h-3 w-6 animate-pulse rounded bg-neutral-100" />
-              <div className="flex h-full w-full items-end">
-                <div
-                  className="w-full animate-pulse rounded-t-lg bg-blue-100"
-                  style={{ height: `${28 + ((item * 17) % 55)}%` }}
-                />
-              </div>
-              <div className="h-3 w-12 animate-pulse rounded bg-neutral-100" />
-              <div className="h-2.5 w-16 animate-pulse rounded bg-neutral-50" />
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <div className="h-4 w-full max-w-2xl animate-pulse rounded bg-neutral-100" />
-    </section>
+    <Card className="p-5">
+      <p className="text-13 font-medium text-slate-500">{label}</p>
+      <p className="mt-2 truncate text-2xl font-semibold tracking-[-0.02em] tabular-nums text-ink">{value}</p>
+      <div className="mt-2">{detail}</div>
+    </Card>
   );
 }
 
 export default function AnalyticsPage() {
-  const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
-  const [loading, setLoading] = useState(true);
-  const showSkeleton = useMinimumLoadingTime(loading);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [weeklyPeriod, setWeeklyPeriod] = useState<WeeklyPeriod>("current");
-  const [revenueMonth, setRevenueMonth] = useState(() =>
-    monthValue(new Date()),
-  );
+  const { loading, user, invoices, invoicesError } = useWorkspace();
+  const [period, setPeriod] = useState<Period>("12m");
+  const { currency, currencies, setCurrency } = useReportingCurrency(invoices);
 
-  useEffect(() => {
-    if (!firebaseAuth) {
-      setLoadError(firebaseSetupMessage);
-      setLoading(false);
-      return;
-    }
+  const report = useMemo(() => {
+    const inCurrency = invoices.filter((invoice) => invoice.currency === currency);
+    const { start, end, previousStart } = periodRange(period, inCurrency);
+    const issued = inCurrency.filter((invoice) => within(issueDate(invoice), start, end));
+    const previousIssued = inCurrency.filter((invoice) =>
+      within(issueDate(invoice), previousStart, start),
+    );
+    const collectedIn = (from: Date, to: Date) =>
+      inCurrency.filter((invoice) => within(paymentDate(invoice), from, to));
+    const collected = collectedIn(start, end);
+    const previousCollected = collectedIn(previousStart, start);
+    const paidOfIssued = issued.filter((invoice) => invoice.status === "paid");
+    const open = issued.filter((invoice) => invoice.status === "unpaid");
+    const overdue = issued.filter((invoice) => invoice.status === "overdue");
+    const [granularity, count] = chartShape(period, start);
+    const series = revenueSeries(inCurrency, currency, granularity, count);
+    const monthly = revenueSeries(inCurrency, currency, "month", 12).reverse();
+    const comparable = period !== "all";
 
-    let unsubscribeInvoices: (() => void) | undefined;
-    const unsubscribeAuth = onAuthStateChanged(firebaseAuth, (user) => {
-      unsubscribeInvoices?.();
-      setInvoices([]);
-      setLoading(true);
-      setLoadError(null);
-
-      if (!user) {
-        setLoadError("Sign in to view your analytics.");
-        setLoading(false);
-        return;
-      }
-
-      unsubscribeInvoices = subscribeToUserInvoices(
-        user.uid,
-        (records) => {
-          setInvoices(records);
-          setLoading(false);
-        },
-        (error) => {
-          setLoadError(
-            error instanceof FirebaseError && error.code === "permission-denied"
-              ? "Firestore access is blocked. Publish the owner-only rules from firestore.rules in Firebase Console."
-              : "Could not load your analytics. Check your connection and Firebase setup, then try again.",
-          );
-          setLoading(false);
-        },
-      );
-    });
-
-    return () => {
-      unsubscribeAuth();
-      unsubscribeInvoices?.();
-    };
-  }, []);
-
-  const paidInvoices = invoices.filter((invoice) => invoice.status === "paid");
-  const today = new Date();
-  const currentWeekStart = new Date(
-    today.getFullYear(),
-    today.getMonth(),
-    today.getDate() - ((today.getDay() + 6) % 7),
-  );
-  const previousWeekStart = new Date(currentWeekStart);
-  previousWeekStart.setDate(previousWeekStart.getDate() - 7);
-  const currentWeekEnd = new Date(currentWeekStart);
-  currentWeekEnd.setDate(currentWeekEnd.getDate() + 7);
-  const selectedWeekStart =
-    weeklyPeriod === "current" ? currentWeekStart : previousWeekStart;
-  const selectedWeekEndExclusive =
-    weeklyPeriod === "current" ? currentWeekEnd : currentWeekStart;
-  const selectedWeekEnd = new Date(selectedWeekEndExclusive);
-  selectedWeekEnd.setDate(selectedWeekEnd.getDate() - 1);
-  const selectedWeekInvoices = paidInvoices.filter((invoice) => {
-    const date = getInvoiceDate(invoice);
-    return date && date >= selectedWeekStart && date < selectedWeekEndExclusive;
-  });
-  const weekdayNames = [
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-  ];
-  const selectedWeekActivity = weekdayNames.map((label, index) => {
-    const dayStart = new Date(selectedWeekStart);
-    dayStart.setDate(dayStart.getDate() + index);
-    const nextDay = new Date(dayStart);
-    nextDay.setDate(nextDay.getDate() + 1);
     return {
-      label,
-      count: selectedWeekInvoices.filter((invoice) => {
-        const date = getInvoiceDate(invoice);
-        return date && date >= dayStart && date < nextDay;
-      }).length,
+      issued,
+      collected,
+      open,
+      overdue,
+      paidOfIssued,
+      series,
+      monthly,
+      collectedTotal: sumAmounts(collected),
+      collectedChange: comparable
+        ? percentChange(sumAmounts(collected), sumAmounts(previousCollected))
+        : null,
+      invoicedTotal: sumAmounts(issued),
+      invoicedChange: comparable
+        ? percentChange(sumAmounts(issued), sumAmounts(previousIssued))
+        : null,
+      averageValue: issued.length ? sumAmounts(issued) / issued.length : 0,
+      previousAverage: previousIssued.length
+        ? sumAmounts(previousIssued) / previousIssued.length
+        : 0,
+      completionRate: issued.length ? (paidOfIssued.length / issued.length) * 100 : null,
+      performance: paymentPerformance(collected),
+      clients: topClients(issued, currency, 6),
     };
-  });
-  const maxDailyPaidCount = Math.max(
-    ...selectedWeekActivity.map(({ count }) => count),
-    1,
-  );
-  const [revenueYear, revenueMonthNumber] = revenueMonth.split("-").map(Number);
-  const monthStart = new Date(revenueYear, revenueMonthNumber - 1, 1);
-  const nextMonthStart = new Date(revenueYear, revenueMonthNumber, 1);
-  const monthPaidInvoices = paidInvoices.filter((invoice) => {
-    const date = getInvoiceDate(invoice);
-    return date && date >= monthStart && date < nextMonthStart;
-  });
-  const daysInRevenueMonth = new Date(
-    revenueYear,
-    revenueMonthNumber,
-    0,
-  ).getDate();
-  const monthWeeklyActivity = Array.from(
-    { length: Math.ceil(daysInRevenueMonth / 7) },
-    (_, index) => {
-      const firstDay = index * 7 + 1;
-      const lastDay = Math.min(firstDay + 6, daysInRevenueMonth);
-      const start = new Date(revenueYear, revenueMonthNumber - 1, firstDay);
-      const end = new Date(revenueYear, revenueMonthNumber - 1, lastDay + 1);
-      return {
-        label: `Week ${index + 1}`,
-        days: `${firstDay}-${lastDay}`,
-        count: monthPaidInvoices.filter((invoice) => {
-          const date = getInvoiceDate(invoice);
-          return date && date >= start && date < end;
-        }).length,
-      };
-    },
-  );
-  const maxMonthWeekCount = Math.max(
-    ...monthWeeklyActivity.map(({ count }) => count),
-    1,
-  );
-  const selectedWeekAmounts = summarizeAmounts(selectedWeekInvoices, invoices);
-  const monthAmounts = summarizeAmounts(monthPaidInvoices, invoices);
-  const rangeFormatter = new Intl.DateTimeFormat("en", {
-    month: "short",
-    day: "numeric",
-  });
-  const monthFormatter = new Intl.DateTimeFormat("en", {
-    month: "long",
-    year: "numeric",
-  });
+  }, [invoices, currency, period]);
 
-  if (showSkeleton) return <AnalyticsSkeleton />;
+  if (loading || !user) return <PageSkeleton />;
+
+  const money = (value: number) => formatMoney(value, currency);
 
   return (
-    <section className="mx-auto space-y-7">
-      <header>
-        <h1 className="mt-1 text-2xl font-semibold text-neutral-950 md:text-3xl">
-          Analytics
-        </h1>
-        <p className="mt-2 text-base text-neutral-500">
-          Weekly and monthly paid invoice activity.
-        </p>
-      </header>
+    <div className="space-y-6">
+      <PageHeader
+        title="Analytics"
+        description="How much you invoice, how much comes in, and how quickly."
+        actions={<ScopeToggle />}
+      />
 
-      {loadError ? (
-        <p
-          role="alert"
-          className="rounded-xl border border-rose-200 bg-rose-50 p-5 text-sm text-rose-700"
-        >
-          {loadError}
-        </p>
+      {invoicesError ? (
+        <ErrorNotice>{invoicesError}</ErrorNotice>
+      ) : invoices.length === 0 ? (
+        <Card>
+          <EmptyState
+            icon={BarChart3}
+            title="No data to analyse yet"
+            description="Analytics are built from your real invoices. Create and get paid for a few, and trends will appear here."
+            action={
+              <ButtonLink href="/dashboard/invoices/new" variant="primary" icon={Plus}>
+                Create invoice
+              </ButtonLink>
+            }
+          />
+        </Card>
       ) : (
         <>
-          <section
-            aria-label="Paid invoice value by period"
-            className="grid gap-5 lg:grid-cols-[1.1fr_0.9fr]"
-          >
-            <article className="overflow-hidden rounded-3xl bg-blue-600 p-6 text-white sm:p-8">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                  <p className="text-[11px] font-semibold uppercase text-blue-100">
-                    Weekly activity
-                  </p>
-                  <h2 className="mt-2 text-lg font-semibold text-white">
-                    {weeklyPeriod === "current"
-                      ? "Current week"
-                      : "Previous week"}
-                  </h2>
-                  <p className="mt-1 text-xs text-white">
-                    {rangeFormatter.format(selectedWeekStart)} –{" "}
-                    {rangeFormatter.format(selectedWeekEnd)}
-                  </p>
-                </div>
-                <div
-                  role="group"
-                  aria-label="Choose weekly analytics period"
-                  className="flex shrink-0 rounded-lg bg-blue-800/40 p-1"
-                >
-                  {(["current", "previous"] as const).map((period) => (
-                    <button
-                      key={period}
-                      type="button"
-                      aria-pressed={weeklyPeriod === period}
-                      onClick={() => setWeeklyPeriod(period)}
-                      className={`rounded-md px-2.5 py-2 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white ${
-                        weeklyPeriod === period
-                          ? "bg-white text-blue-700"
-                          : "text-white hover:bg-white/10"
-                      }`}
-                    >
-                      {period === "current" ? "This week" : "Previous"}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="mt-6 space-y-2">
-                {(selectedWeekAmounts.length > 0
-                  ? selectedWeekAmounts
-                  : [{ currency: "NGN", amount: 0 }]
-                ).map(({ currency, amount }) => (
-                  <p
-                    key={currency}
-                    className="text-2xl font-semibold tabular-nums text-white sm:text-3xl"
-                  >
-                    {formatCurrencyAmount(amount, currency, "code")}
-                  </p>
-                ))}
-              </div>
-              <p className="mt-2 text-sm text-white">
-                {selectedWeekInvoices.length} paid{" "}
-                {selectedWeekInvoices.length === 1 ? "invoice" : "invoices"}
-              </p>
-              <div
-                role="img"
-                aria-label={`Paid invoice activity by day for the ${weeklyPeriod} week: ${selectedWeekActivity.map(({ label, count }) => `${label} ${count}`).join(", ")}`}
-                className="mt-7 grid h-16 grid-cols-7 items-end gap-2 border-b border-white/15 pb-1"
-              >
-                {selectedWeekActivity.map(({ label, count }) => (
-                  <div
-                    key={label}
-                    className="flex h-full flex-col justify-end gap-2"
-                  >
-                    <div
-                      className="w-full rounded-t-sm bg-white"
-                      style={{
-                        height: count
-                          ? `${Math.max((count / maxDailyPaidCount) * 100, 8)}%`
-                          : "2px",
-                      }}
-                    />
-                    <span className="text-center text-[10px] text-white">
-                      {label.slice(0, 2)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </article>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <Segmented
+              label="Reporting period"
+              value={period}
+              onChange={setPeriod}
+              options={(Object.keys(periodLabels) as Period[]).map((value) => ({
+                value,
+                label: periodLabels[value],
+              }))}
+            />
+            <CurrencyPicker currency={currency} currencies={currencies} onChange={setCurrency} />
+          </div>
 
-            <article className="overflow-hidden rounded-3xl border border-blue-100 bg-white">
-              <div className="h-1.5 bg-blue-600" />
-              <div className="flex flex-col gap-5 p-6 sm:flex-row sm:items-center sm:justify-between sm:p-8">
-                <div className="flex items-center gap-3">
-                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.75"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                      className="h-5 w-5"
-                    >
-                      <rect x="3" y="5" width="18" height="16" rx="2" />
-                      <path d="M16 3v4M8 3v4M3 10h18" />
-                    </svg>
-                  </span>
-                  <div>
-                    <p className="text-[11px] font-semibold uppercase text-blue-700">
-                      Month view
-                    </p>
-                    <h2 className="mt-1 text-lg font-semibold text-neutral-950">
-                      Paid invoice value
-                    </h2>
-                    <p className="mt-0.5 text-xs text-neutral-500">
-                      {monthFormatter.format(monthStart)}
-                    </p>
-                  </div>
-                </div>
-                <label className="block text-xs font-medium text-neutral-600">
-                  Choose month
-                  <input
-                    type="month"
-                    value={revenueMonth}
-                    onChange={(event) => {
-                      if (event.target.value)
-                        setRevenueMonth(event.target.value);
-                    }}
-                    className="mt-1 block h-10 rounded-lg border border-blue-200 bg-white px-3 text-sm text-neutral-900 outline-none transition focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <Stat
+              label="Revenue collected"
+              value={money(report.collectedTotal)}
+              detail={
+                period === "all" ? (
+                  <span className="text-xs text-slate-500">{plural(report.collected.length, "payment")}</span>
+                ) : (
+                  <Trend change={report.collectedChange} label="vs previous period" />
+                )
+              }
+            />
+            <Stat
+              label="Invoiced"
+              value={money(report.invoicedTotal)}
+              detail={
+                period === "all" ? (
+                  <span className="text-xs text-slate-500">{plural(report.issued.length, "invoice")}</span>
+                ) : (
+                  <Trend change={report.invoicedChange} label="vs previous period" />
+                )
+              }
+            />
+            <Stat
+              label="Average invoice value"
+              value={report.issued.length ? money(report.averageValue) : "—"}
+              detail={
+                period === "all" ? (
+                  <span className="text-xs text-slate-500">Across {plural(report.issued.length, "invoice")}</span>
+                ) : (
+                  <Trend
+                    change={percentChange(report.averageValue, report.previousAverage)}
+                    label="vs previous period"
                   />
-                </label>
-              </div>
-              <div className="border-t border-blue-100 bg-blue-50/50 px-6 py-6 sm:px-8">
-                <p className="text-xs font-medium text-neutral-500">
-                  Paid during {monthFormatter.format(monthStart)}
-                </p>
-                <div className="mt-3 space-y-2">
-                  {(monthAmounts.length > 0
-                    ? monthAmounts
-                    : [{ currency: "NGN", amount: 0 }]
-                  ).map(({ currency, amount }) => (
-                    <p
-                      key={currency}
-                      className="text-2xl font-semibold tabular-nums text-blue-700 sm:text-3xl"
-                    >
-                      {formatCurrencyAmount(amount, currency, "code")}
-                    </p>
-                  ))}
-                </div>
-                <div className="mt-5 flex items-center gap-2 border-t border-blue-100 pt-4 text-sm text-neutral-600">
-                  <span className="h-2 w-2 rounded-full bg-blue-600" />
-                  {monthPaidInvoices.length} paid{" "}
-                  {monthPaidInvoices.length === 1 ? "invoice" : "invoices"}
-                </div>
-              </div>
-            </article>
-          </section>
+                )
+              }
+            />
+            <Stat
+              label="Completion rate"
+              value={report.completionRate === null ? "—" : `${Math.round(report.completionRate)}%`}
+              detail={
+                <span className="text-xs text-slate-500">
+                  {report.paidOfIssued.length} of {plural(report.issued.length, "invoice")} paid
+                </span>
+              }
+            />
+          </div>
 
-          <section
-            aria-labelledby="month-activity-title"
-            className="rounded-2xl border border-neutral-200 bg-white p-6 sm:p-7"
-          >
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-              <div>
-                <h2
-                  id="month-activity-title"
-                  className="text-base font-semibold text-neutral-950"
-                >
-                  Paid invoices through the month
-                </h2>
-                <p className="mt-1 text-xs text-neutral-500">
-                  Weekly count for {monthFormatter.format(monthStart)}
-                </p>
-              </div>
-              <p className="text-xs text-neutral-500">
-                {monthPaidInvoices.length} paid{" "}
-                {monthPaidInvoices.length === 1 ? "invoice" : "invoices"}
-              </p>
+          <Card>
+            <CardHeader
+              title="Revenue trend"
+              description={`${periodLabels[period]} · ${currency}`}
+            />
+            <div className="px-5 pb-5 pt-4">
+              <RevenueChart data={report.series} currency={currency} height={280} />
             </div>
-            <div
-              role="img"
-              aria-label={`Paid invoices by week in ${monthFormatter.format(monthStart)}: ${monthWeeklyActivity.map(({ label, count }) => `${label} ${count}`).join(", ")}`}
-              className="mt-6 grid h-44 items-end gap-3 border-b border-neutral-200 px-1 sm:gap-5"
-              style={{
-                gridTemplateColumns: `repeat(${monthWeeklyActivity.length}, minmax(0, 1fr))`,
-              }}
-            >
-              {monthWeeklyActivity.map(({ label, days, count }) => (
-                <div
-                  key={label}
-                  className="flex h-full min-w-0 flex-col items-center justify-end gap-2"
-                >
-                  <span className="text-xs font-medium tabular-nums text-neutral-600">
-                    {count}
-                  </span>
-                  <div className="flex h-full w-full items-end">
-                    <div
-                      className="w-full rounded-t-lg bg-blue-600 transition-[height] duration-300"
-                      style={{
-                        height: count
-                          ? `${Math.max((count / maxMonthWeekCount) * 100, 5)}%`
-                          : "3px",
-                      }}
+          </Card>
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            <Card>
+              <CardHeader
+                title="Paid vs outstanding"
+                description={`Invoices issued in the last ${periodLabels[period].toLowerCase()}`}
+              />
+              <div className="px-5 pb-5 pt-5">
+                <SegmentBar
+                  format={money}
+                  segments={[
+                    {
+                      label: "Paid",
+                      value: sumAmounts(report.paidOfIssued),
+                      color: "var(--color-status-paid)",
+                      detail: plural(report.paidOfIssued.length, "invoice"),
+                    },
+                    {
+                      label: "Open",
+                      value: sumAmounts(report.open),
+                      color: "var(--color-status-open)",
+                      detail: plural(report.open.length, "invoice"),
+                    },
+                    {
+                      label: "Overdue",
+                      value: sumAmounts(report.overdue),
+                      color: "var(--color-status-overdue)",
+                      detail: plural(report.overdue.length, "invoice"),
+                    },
+                  ]}
+                />
+              </div>
+            </Card>
+
+            <Card>
+              <CardHeader
+                title="Payment performance"
+                description="Payments received in this period"
+              />
+              <div className="px-5 pb-5 pt-5">
+                {report.performance.timed === 0 ? (
+                  <p className="flex items-start gap-2 rounded-lg bg-slate-50 p-3 text-13 leading-5 text-slate-600">
+                    <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
+                    Invora records the payment date when you mark an invoice as paid.
+                    Timing appears here once invoices are marked paid.
+                  </p>
+                ) : (
+                  <>
+                    <SegmentBar
+                      format={(value) => plural(value, "invoice")}
+                      segments={[
+                        {
+                          label: "On time",
+                          value: report.performance.onTime,
+                          color: "var(--color-status-paid)",
+                        },
+                        {
+                          label: "Late",
+                          value: report.performance.late,
+                          color: "var(--color-status-overdue)",
+                        },
+                      ]}
                     />
-                  </div>
-                  <span className="text-center text-[10px] text-neutral-500 sm:text-xs">
-                    {label}
-                  </span>
-                  <span className="-mt-1 text-[9px] text-neutral-400">
-                    days {days}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </section>
+                    <p className="mt-5 border-t border-slate-100 pt-4 text-sm text-slate-600">
+                      Clients pay in{" "}
+                      <span className="font-semibold text-ink">
+                        {plural(Math.round(report.performance.averageDaysToPay ?? 0), "day")}
+                      </span>{" "}
+                      on average after the invoice is issued.
+                    </p>
+                  </>
+                )}
+              </div>
+            </Card>
+          </div>
 
-          <p className="text-sm text-neutral-500">
-            Paid values are grouped by invoice issue date; payment dates are not
-            recorded.
+          <div className="grid gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+            <Card className="overflow-hidden">
+              <CardHeader title="Monthly breakdown" description={`Last 12 months · ${currency}`} />
+              <div className="relative mt-3 overflow-x-auto">
+                <table className="w-full min-w-120 text-left text-sm">
+                  <thead>
+                    <tr className="border-y border-slate-100 bg-slate-50/60 text-xs text-slate-500">
+                      <th className="px-5 py-2.5 font-medium">Month</th>
+                      <th className="px-3 py-2.5 text-right font-medium">Issued</th>
+                      <th className="px-3 py-2.5 text-right font-medium">Invoiced</th>
+                      <th className="px-5 py-2.5 text-right font-medium">Collected</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {report.monthly.map((month) => (
+                      <tr key={month.key} className="hover:bg-slate-50/60">
+                        <td className="px-5 py-2.5 text-slate-700">{month.fullLabel}</td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-slate-500">{month.invoiceCount}</td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-ink">
+                          {month.invoiced ? money(month.invoiced) : "—"}
+                        </td>
+                        <td className="px-5 py-2.5 text-right font-medium tabular-nums text-ink">
+                          {month.collected ? money(month.collected) : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+
+            <Card>
+              <CardHeader title="Top clients" description="By amount invoiced in this period" />
+              <div className="px-5 pb-5 pt-4">
+                {report.clients.length === 0 ? (
+                  <p className="py-6 text-sm text-slate-500">No invoices in this period.</p>
+                ) : (
+                  <RankedBars
+                    format={money}
+                    rows={report.clients.map((client) => ({
+                      key: client.name,
+                      label: client.name,
+                      value: client.invoiced,
+                      detail: `${plural(client.count, "invoice")} · ${money(client.paid)} paid`,
+                    }))}
+                  />
+                )}
+              </div>
+            </Card>
+          </div>
+
+          <p className="flex items-start gap-2 text-xs leading-5 text-slate-500">
+            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            Invoiced amounts use the issue date. Collected amounts use the date an invoice
+            was marked paid; invoices paid before Invora recorded payment dates use their
+            issue date. Amounts in different currencies are never added together.
           </p>
         </>
       )}
-    </section>
+    </div>
   );
 }

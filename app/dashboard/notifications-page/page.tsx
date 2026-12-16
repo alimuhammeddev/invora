@@ -1,240 +1,284 @@
 "use client";
 
 import Link from "next/link";
-import { FirebaseError } from "firebase/app";
-import { onAuthStateChanged } from "firebase/auth";
+import { useRouter } from "next/navigation";
+import { Bell, CheckCheck, Settings2, Trash2, X } from "lucide-react";
+import { useMemo, useState } from "react";
+import { formatDate, timeAgo } from "../../../lib/format";
 import {
-  ArrowUpRight,
-  Bell,
-  CircleCheck,
-  Clock3,
-  FilePlus2,
-} from "lucide-react";
-import { useEffect, useState } from "react";
-import { firebaseAuth, firebaseSetupMessage } from "../../../lib/firebase";
-import {
+  deleteUserNotifications,
   markUserNotificationsRead,
-  subscribeToUserNotifications,
   type ActivityNotification,
-  type NotificationKind,
 } from "../../../lib/notifications";
+import { rulesOutdatedMessage, isPermissionDenied } from "../../../lib/invoices";
+import { useToast } from "../../components/ToastProvider";
+import { ConfirmDialog } from "../../components/ui/overlays";
+import {
+  Button,
+  ButtonLink,
+  Card,
+  EmptyState,
+  PageHeader,
+  Segmented,
+  cn,
+} from "../../components/ui/primitives";
+import { PageSkeleton } from "../components/shared";
+import { useWorkspace } from "../workspace";
+import { notificationIcon } from "./appearance";
 
-const notificationAppearance: Record<
-  NotificationKind,
-  { icon: typeof Bell; iconClass: string; title: string }
-> = {
-  invoice_created: {
-    icon: FilePlus2,
-    iconClass: "bg-blue-50 text-blue-700",
-    title: "Invoice created",
-  },
-  invoice_paid: {
-    icon: CircleCheck,
-    iconClass: "bg-emerald-50 text-emerald-700",
-    title: "Invoice paid",
-  },
-  invoice_overdue: {
-    icon: Clock3,
-    iconClass: "bg-amber-50 text-amber-700",
-    title: "Invoice overdue",
-  },
-};
+type Filter = "all" | "unread" | "Invoices" | "Payments" | "Clients";
 
-function formatNotificationDate(value?: ActivityNotification["createdAt"]) {
-  if (!value) return "Just now";
-  return new Intl.DateTimeFormat("en", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(value.toDate());
-}
-
-function NotificationsSkeleton() {
-  return (
-    <section
-      aria-label="Loading notifications"
-      aria-busy="true"
-      className="mx-auto space-y-6"
-    >
-      <header className="flex flex-col gap-3 border-b border-neutral-200 pb-5 sm:flex-row sm:items-end sm:justify-between">
-        <div className="space-y-2">
-          <div className="h-3 w-16 animate-pulse rounded bg-blue-100" />
-          <div className="h-9 w-48 animate-pulse rounded bg-neutral-200" />
-          <div className="h-4 w-64 max-w-full animate-pulse rounded bg-neutral-100" />
-        </div>
-        <div className="h-7 w-20 animate-pulse rounded-full bg-blue-50" />
-      </header>
-
-      <ul className="divide-y divide-neutral-200 border-y border-neutral-200 bg-white">
-        {[0, 1, 2, 3].map((item) => (
-          <li key={item} className="flex items-start gap-4 px-4 py-5 sm:px-6">
-            <div className="h-10 w-10 shrink-0 animate-pulse rounded-lg bg-neutral-100" />
-            <div className="min-w-0 flex-1 space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="h-4 w-28 animate-pulse rounded bg-neutral-200" />
-                <div className="h-3 w-24 animate-pulse rounded bg-neutral-100" />
-              </div>
-              <div className="h-4 w-full max-w-xl animate-pulse rounded bg-neutral-100" />
-            </div>
-            <div className="mt-1 h-4 w-4 shrink-0 animate-pulse rounded bg-neutral-100" />
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
+function dayGroup(notification: ActivityNotification, now: Date) {
+  const date = notification.createdAt?.toDate() ?? now;
+  const start = (value: Date) =>
+    new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const diff = Math.round((start(now) - start(date)) / 86_400_000);
+  if (diff <= 0) return "Today";
+  if (diff === 1) return "Yesterday";
+  if (diff < 7) return "This week";
+  return formatDate(date, "long").replace(/^\d+ /, "");
 }
 
 export default function NotificationsPage() {
-  const [notifications, setNotifications] = useState<ActivityNotification[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const router = useRouter();
+  const showToast = useToast();
+  const { user, loading, notifications, unreadCount } = useWorkspace();
+  const [filter, setFilter] = useState<Filter>("all");
+  const [clearOpen, setClearOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    if (!firebaseAuth) {
-      setError(firebaseSetupMessage);
-      setLoading(false);
-      return;
+  const filtered = useMemo(
+    () =>
+      notifications.filter((notification) =>
+        filter === "all"
+          ? true
+          : filter === "unread"
+            ? !notification.read
+            : notificationIcon(notification.type).group === filter,
+      ),
+    [notifications, filter],
+  );
+
+  const groups = useMemo(() => {
+    const now = new Date();
+    const map = new Map<string, ActivityNotification[]>();
+    for (const notification of filtered) {
+      const key = dayGroup(notification, now);
+      map.set(key, [...(map.get(key) ?? []), notification]);
     }
+    return [...map];
+  }, [filtered]);
 
-    let active = true;
-    let unsubscribeNotifications: (() => void) | undefined;
-    const unsubscribeAuth = onAuthStateChanged(firebaseAuth, (user) => {
-      unsubscribeNotifications?.();
-      setNotifications([]);
-      setError(null);
-      setLoading(true);
+  if (loading || !user) return <PageSkeleton variant="list" />;
 
-      if (!user) {
-        setError("Sign in to view your notifications.");
-        setLoading(false);
-        return;
-      }
+  const handleError = (error: unknown) =>
+    showToast(
+      isPermissionDenied(error) ? rulesOutdatedMessage : "Could not update notifications.",
+      "error",
+    );
 
-      unsubscribeNotifications = subscribeToUserNotifications(
-        user.uid,
-        (records) => {
-          if (!active) return;
-          setNotifications(records);
-          setLoading(false);
-          const unreadIds = records
-            .filter((notification) => !notification.read)
-            .map((notification) => notification.id);
-          if (unreadIds.length) {
-            void markUserNotificationsRead(user.uid, unreadIds).catch(() => {
-              if (active) {
-                setError(
-                  "Could not update notification status. Publish the latest firestore.rules in Firebase Console.",
-                );
-              }
-            });
-          }
-        },
-        (loadError) => {
-          if (!active) return;
-          setError(
-            loadError instanceof FirebaseError &&
-              loadError.code === "permission-denied"
-              ? "Firestore blocked notification access. Publish the latest firestore.rules in Firebase Console."
-              : "Could not load notifications. Check your connection and try again.",
-          );
-          setLoading(false);
-        },
-      );
-    });
+  async function markRead(ids: string[]) {
+    if (!user || !ids.length) return;
+    try {
+      await markUserNotificationsRead(user.uid, ids);
+    } catch (error) {
+      handleError(error);
+    }
+  }
 
-    return () => {
-      active = false;
-      unsubscribeAuth();
-      unsubscribeNotifications?.();
-    };
-  }, []);
+  async function remove(ids: string[]) {
+    if (!user || !ids.length) return;
+    setBusy(true);
+    try {
+      await deleteUserNotifications(user.uid, ids);
+      showToast(ids.length === 1 ? "Notification cleared" : `${ids.length} notifications cleared`);
+    } catch (error) {
+      handleError(error);
+    } finally {
+      setBusy(false);
+      setClearOpen(false);
+    }
+  }
 
-  const unreadCount = notifications.filter(
-    (notification) => !notification.read,
-  ).length;
-
-  if (loading) return <NotificationsSkeleton />;
+  const readIds = notifications.filter((item) => item.read).map((item) => item.id);
 
   return (
-    <section className="mx-auto space-y-6">
-      <header className="flex flex-col gap-3 border-b border-neutral-200 pb-5 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">
-            Activity
-          </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-neutral-950 sm:text-3xl">
-            Notifications
-          </h1>
-          <p className="mt-2 text-sm text-neutral-500">
-            Invoice activity and payment updates.
-          </p>
-        </div>
-        {!error && unreadCount > 0 && (
-          <span className="inline-flex w-fit items-center gap-2 rounded-full bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700">
-            <span className="h-1.5 w-1.5 rounded-full bg-blue-600" />
-            {unreadCount} new
-          </span>
-        )}
-      </header>
+    <div className="space-y-6">
+      <PageHeader
+        title="Notifications"
+        description={
+          unreadCount
+            ? `You have ${unreadCount} unread ${unreadCount === 1 ? "update" : "updates"}.`
+            : "You're all caught up."
+        }
+        actions={
+          <>
+            <ButtonLink
+              href="/dashboard/settings-page?section=notifications"
+              variant="ghost"
+              icon={Settings2}
+            >
+              Preferences
+            </ButtonLink>
+            <Button
+              icon={Trash2}
+              disabled={!readIds.length}
+              onClick={() => setClearOpen(true)}
+            >
+              Clear read
+            </Button>
+            <Button
+              variant="dark"
+              icon={CheckCheck}
+              disabled={!unreadCount}
+              onClick={async () => {
+                await markRead(
+                  notifications.filter((item) => !item.read).map((item) => item.id),
+                );
+                showToast("All notifications marked as read");
+              }}
+            >
+              Mark all as read
+            </Button>
+          </>
+        }
+      />
 
-      {error ? (
-        <p
-          role="alert"
-          className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700"
-        >
-          {error}
-        </p>
-      ) : notifications.length === 0 ? (
-        <div className="flex min-h-64 flex-col items-center justify-center bg-white px-6 py-12 text-center">
-          <span className="flex h-11 w-11 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
-            <Bell className="h-5 w-5" />
-          </span>
-          <h2 className="mt-4 text-base font-semibold text-neutral-900">
-            No activity yet
-          </h2>
-          <p className="mt-1 max-w-sm text-sm leading-6 text-neutral-500">
-            Updates will appear here when you create an invoice or its payment status changes.
-          </p>
-        </div>
+      <Segmented
+        label="Filter notifications"
+        value={filter}
+        onChange={setFilter}
+        options={[
+          { value: "all", label: "All", count: notifications.length },
+          { value: "unread", label: "Unread", count: unreadCount },
+          { value: "Invoices", label: "Invoices" },
+          { value: "Payments", label: "Payments" },
+          { value: "Clients", label: "Clients" },
+        ]}
+      />
+
+      {filtered.length === 0 ? (
+        <Card>
+          <EmptyState
+            icon={Bell}
+            title={filter === "unread" ? "No unread notifications" : "No activity yet"}
+            description={
+              filter === "unread"
+                ? "New invoice and payment updates will appear here."
+                : "You'll see updates here when you create, send or get paid for invoices."
+            }
+            action={
+              filter === "all" ? (
+                <ButtonLink href="/dashboard/invoices/new" variant="primary">
+                  Create an invoice
+                </ButtonLink>
+              ) : undefined
+            }
+          />
+        </Card>
       ) : (
-        <ul className="divide-y divide-neutral-200 border-y border-neutral-200 bg-white">
-          {notifications.map((notification) => {
-            const appearance = notificationAppearance[notification.type];
-            const Icon = appearance.icon;
-
-            return (
-              <li key={notification.id}>
-                <Link
-                  href={`/dashboard/invoices/${notification.invoiceId}`}
-                  className="group flex items-start gap-4 px-4 py-5 transition-colors hover:bg-neutral-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 sm:px-6"
-                >
-                  <span
-                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${appearance.iconClass}`}
-                  >
-                    <Icon className="h-5 w-5" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <span className="text-sm font-semibold text-neutral-900">
-                        {appearance.title}
-                      </span>
-                      {!notification.read && (
-                        <span className="h-1.5 w-1.5 rounded-full bg-blue-600" />
+        <div className="space-y-6">
+          {groups.map(([label, items]) => (
+            <section key={label} aria-label={label}>
+              <h2 className="mb-2 px-1 text-xs font-medium uppercase tracking-wider text-slate-400">
+                {label}
+              </h2>
+              <Card className="divide-y divide-slate-100 overflow-hidden">
+                {items.map((notification) => {
+                  const { icon: Icon, className } = notificationIcon(notification.type);
+                  const href = notification.invoiceId
+                    ? `/dashboard/invoices/${notification.invoiceId}`
+                    : notification.type === "client_added"
+                      ? "/dashboard/clients"
+                      : null;
+                  return (
+                    <div
+                      key={notification.id}
+                      className={cn(
+                        "group relative flex items-start gap-4 px-4 py-4 transition-colors sm:px-5",
+                        !notification.read && "bg-brand-50/30",
+                        href && "cursor-pointer hover:bg-slate-50",
                       )}
-                      <span className="text-xs text-neutral-400">
-                        {formatNotificationDate(notification.createdAt)}
+                      onClick={() => {
+                        if (!notification.read) void markRead([notification.id]);
+                        if (href) router.push(href);
+                      }}
+                    >
+                      <span
+                        className={cn(
+                          "flex h-9 w-9 shrink-0 items-center justify-center rounded-full",
+                          className,
+                        )}
+                      >
+                        <Icon className="h-4 w-4" />
                       </span>
-                    </span>
-                    <span className="mt-1 block text-sm leading-5 text-neutral-600">
-                      {notification.message}
-                    </span>
-                  </span>
-                  <ArrowUpRight className="mt-1 h-4 w-4 shrink-0 text-neutral-300 transition-colors group-hover:text-blue-600" />
-                </Link>
-              </li>
-            );
-          })}
-        </ul>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          {href ? (
+                            <Link
+                              href={href}
+                              onClick={(event) => event.stopPropagation()}
+                              className="text-sm font-semibold text-ink hover:text-brand-600"
+                            >
+                              {notification.title}
+                            </Link>
+                          ) : (
+                            <p className="text-sm font-semibold text-ink">{notification.title}</p>
+                          )}
+                          {!notification.read && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-brand-600 px-1.5 py-px text-10 font-semibold text-white">
+                              New
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-sm leading-5 text-slate-600">
+                          {notification.message}
+                        </p>
+                        <p className="mt-1 text-xs text-slate-400">
+                          {timeAgo(notification.createdAt?.toDate())}
+                        </p>
+                      </div>
+                      <div
+                        className="flex shrink-0 items-center gap-1 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        {!notification.read && (
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            icon={CheckCheck}
+                            aria-label="Mark as read"
+                            title="Mark as read"
+                            onClick={() => void markRead([notification.id])}
+                          />
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          icon={X}
+                          aria-label="Clear notification"
+                          title="Clear"
+                          onClick={() => void remove([notification.id])}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </Card>
+            </section>
+          ))}
+        </div>
       )}
-    </section>
+
+      <ConfirmDialog
+        open={clearOpen}
+        title="Clear read notifications?"
+        description={`${readIds.length} read ${readIds.length === 1 ? "notification" : "notifications"} will be removed. Unread ones stay.`}
+        confirmLabel="Clear"
+        busy={busy}
+        onConfirm={() => void remove(readIds)}
+        onClose={() => setClearOpen(false)}
+      />
+    </div>
   );
 }

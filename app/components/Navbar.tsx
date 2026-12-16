@@ -14,8 +14,8 @@ const links = [
 // Premium easing shared by all menu transitions
 const EASE = "cubic-bezier(0.16,1,0.3,1)";
 
-// Offset accounts for the fixed nav pill height + spacing
-const SCROLL_OFFSET = 96;
+// Offset accounts for the fixed 64px nav bar plus a little breathing room
+const SCROLL_OFFSET = 80;
 
 export default function Navbar() {
   const [isOpen, setIsOpen] = useState(false);
@@ -64,15 +64,13 @@ export default function Navbar() {
 
   return (
     <header className="fixed inset-x-0 top-0 z-50">
-      <div className="mx-auto max-w-7xl px-4 pt-4 sm:px-6 lg:px-8">
-        {/* Nav pill */}
-        <nav
-          className={`relative flex h-16 items-center rounded-full border px-4 transition-all duration-500 sm:px-6 ${
-            scrolled
-              ? "border-gray-200 bg-white"
-              : "border-gray-200 bg-white"
-          } backdrop-blur-2xl`}
-        >
+      {/* Full-width bar; the contents stay aligned with the page below */}
+      <div
+        className={`w-full border-b bg-white transition-colors duration-300 ${
+          scrolled ? "border-gray-200" : "border-gray-100"
+        }`}
+      >
+        <nav className="relative mx-auto flex h-16 max-w-7xl items-center px-4 sm:px-6 lg:px-8">
           {/* Logo */}
           <Link
             href="/"
@@ -147,7 +145,7 @@ export default function Navbar() {
           onClick={() => setIsOpen(false)}
           aria-label="Close menu"
           style={{ transitionDelay: isOpen ? "120ms" : "0ms" }}
-          className={`absolute right-4 top-6 z-10 flex h-11 w-11 items-center justify-center rounded-full border border-gray-950/8 bg-white text-gray-950 backdrop-blur-xl transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] hover:bg-gray-950 hover:text-white sm:right-6 ${
+          className={`absolute right-4 top-2.5 z-10 flex h-11 w-11 items-center justify-center rounded-full border border-gray-950/8 bg-white text-gray-950 backdrop-blur-xl transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] hover:bg-gray-950 hover:text-white sm:right-6 ${
             isOpen ? "translate-y-0 opacity-100" : "-translate-y-3 opacity-0"
           }`}
         >

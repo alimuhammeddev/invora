@@ -5,20 +5,20 @@ const steps = [
   {
     title: "Create your invoice",
     description:
-      "Add your client and line items. You apply your logo, and the totals work themselves out.",
+      "Pick a saved client and add line items, or describe the job and let AI draft it. Your logo and colours are applied, and the totals work themselves out.",
     meta: "Under a minute",
   },
   {
     title: "Share the invoice link",
     description:
-      "Copy a read only link your client can open to view the invoice without signing in.",
+      "Review it, then send a secure link your client can open without signing in, or download the PDF.",
     meta: "One click",
   },
   {
     title: "Get paid faster",
     description:
-      "Reminders follow up for you, and you see the moment an invoice is marked as paid. No chasing, no guesswork.",
-    meta: "Runs on autopilot",
+      "Mark it paid when the money lands. Overdue invoices are flagged automatically, and your dashboard shows what is still outstanding.",
+    meta: "Always up to date",
   },
 ];
 

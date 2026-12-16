@@ -1,626 +1,510 @@
 "use client";
 
 import Link from "next/link";
-import { FirebaseError } from "firebase/app";
-import { onAuthStateChanged } from "firebase/auth";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import NewInvoiceModal from "./components/NewInvoiceModal";
-import { useToast } from "../../components/ToastProvider";
-import { formatCurrencyAmount } from "../../../lib/currency";
-import { firebaseAuth, firebaseSetupMessage } from "../../../lib/firebase";
-import { useMinimumLoadingTime } from "../../../lib/useMinimumLoadingTime";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
-  createUserInvoice,
-  subscribeToUserInvoices,
-  type InvoiceRecord,
-} from "../../../lib/invoices";
+  ArrowUpDown,
+  CircleCheck,
+  Download,
+  ExternalLink,
+  FileText,
+  Mail,
+  Pencil,
+  Plus,
+  Search,
+  SearchX,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
+import { Suspense, useMemo, useState } from "react";
+import { describeDue, formatDate, formatMoney } from "../../../lib/format";
+import type { InvoiceRecord, InvoiceStatus } from "../../../lib/invoices";
+import InvoiceDocument from "../../components/invoice/InvoiceDocument";
+import { Drawer } from "../../components/ui/overlays";
 import {
-  emptyBusinessDetails,
-  getBusinessDetails,
-  hasRequiredBusinessDetails,
-  type BusinessDetails,
-} from "../../../lib/userAccount";
+  Button,
+  ButtonLink,
+  Card,
+  EmptyState,
+  ErrorNotice,
+  PageHeader,
+  Segmented,
+  StatusBadge,
+  cn,
+  inputClass,
+  statusLabel,
+} from "../../components/ui/primitives";
+import { PageSkeleton, RowMenu, ScopeToggle } from "../components/shared";
+import { useWorkspace } from "../workspace";
+import { useInvoiceActions } from "./components/useInvoiceActions";
 
-type Status = InvoiceRecord["status"];
-type Invoice = InvoiceRecord;
+type Filter = "all" | InvoiceStatus;
+type Sort = "newest" | "oldest" | "due" | "amount-desc" | "amount-asc";
 
-const dateFormatter = new Intl.DateTimeFormat("en-US", {
-  month: "short",
-  day: "numeric",
-});
-
-const formatDate = (iso: string) => dateFormatter.format(new Date(iso));
-
-const formatAmount = (invoice: Invoice) =>
-  formatCurrencyAmount(invoice.amount, invoice.currency);
-
-function generateInvoiceNumber(invoices: Invoice[]) {
-  const existingNumbers = new Set(
-    invoices.map((invoice) => invoice.invoiceNumber),
-  );
-  const year = new Date().getFullYear();
-  let invoiceNumber = "";
-
-  do {
-    const randomValue = new Uint32Array(1);
-    globalThis.crypto.getRandomValues(randomValue);
-    const uniqueDigits = String(randomValue[0] % 1_000_000_000).padStart(
-      9,
-      "0",
-    );
-    invoiceNumber = `INV-${year}-${uniqueDigits}`;
-  } while (existingNumbers.has(invoiceNumber));
-
-  return invoiceNumber;
-}
-
-/* ---------- Icons ---------- */
-
-function Icon({
-  children,
-  className = "h-5 w-5",
-}: {
-  children: ReactNode;
-  className?: string;
-}) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={className}
-    >
-      {children}
-    </svg>
-  );
-}
-
-const SearchPaths = (
-  <>
-    <circle cx="10.5" cy="10.5" r="6.5" />
-    <path d="m20 20-4.35-4.35" />
-  </>
-);
-
-const DocumentPaths = (
-  <>
-    <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z" />
-    <path d="M14 3v5h5M9 13h6M9 17h4" />
-  </>
-);
-
-/* ---------- Status pill ---------- */
-
-const statusConfig: Record<Status, { label: string; className: string }> = {
-  paid: { label: "Paid", className: "bg-blue-50 text-blue-600" },
-  unpaid: { label: "Unpaid", className: "bg-amber-50 text-amber-600" },
-  overdue: { label: "Overdue", className: "bg-red-50 text-red-600" },
+const sortLabels: Record<Sort, string> = {
+  newest: "Newest first",
+  oldest: "Oldest first",
+  due: "Due date (soonest)",
+  "amount-desc": "Amount (high to low)",
+  "amount-asc": "Amount (low to high)",
 };
 
-function StatusPill({ status }: { status: Status }) {
-  const config = statusConfig[status];
-  return (
-    <span
-      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${config.className}`}
-    >
-      <span
-        aria-hidden="true"
-        className={`h-1.5 w-1.5 rounded-full ${
-          status === "paid"
-            ? "bg-emerald-700"
-            : status === "unpaid"
-              ? "bg-amber-500"
-              : "bg-rose-700"
-        }`}
-      />
-      {config.label}
-    </span>
-  );
+function sortInvoices(invoices: InvoiceRecord[], sort: Sort) {
+  const list = [...invoices];
+  switch (sort) {
+    case "oldest":
+      return list.reverse();
+    case "due":
+      return list.sort((a, b) => a.dueOn.localeCompare(b.dueOn));
+    case "amount-desc":
+      return list.sort((a, b) => b.amount - a.amount);
+    case "amount-asc":
+      return list.sort((a, b) => a.amount - b.amount);
+    default:
+      return list;
+  }
 }
 
-/* ---------- Filters ---------- */
-
-const filters: { key: "all" | Status; label: string }[] = [
-  { key: "all", label: "All" },
-  { key: "unpaid", label: "Unpaid" },
-  { key: "overdue", label: "Overdue" },
-  { key: "paid", label: "Paid" },
-];
-
-function InvoiceListSkeleton() {
-  return (
-    <section
-      aria-label="Loading invoices"
-      aria-busy="true"
-      className="mx-auto space-y-6"
-    >
-      <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-        <div className="space-y-3">
-          <div className="h-9 w-40 animate-pulse rounded bg-neutral-200" />
-          <div className="h-5 w-80 max-w-full animate-pulse rounded bg-neutral-100" />
-        </div>
-        <div className="h-11 w-36 animate-pulse rounded-xl bg-neutral-200" />
-      </div>
-
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-wrap gap-1.5">
-          {[0, 1, 2, 3].map((item) => (
-            <div
-              key={item}
-              className="h-9 w-20 animate-pulse rounded-full bg-neutral-100"
-            />
-          ))}
-        </div>
-        <div className="h-10 w-full animate-pulse rounded-xl bg-neutral-100 sm:w-64" />
-      </div>
-
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        {[0, 1, 2].map((item) => (
-          <div
-            key={item}
-            className="space-y-6 rounded-3xl border border-neutral-200 bg-white p-5"
-          >
-            <div className="flex items-start justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <div className="h-11 w-11 animate-pulse rounded-2xl bg-blue-50" />
-                <div className="space-y-2">
-                  <div className="h-4 w-28 animate-pulse rounded bg-neutral-200" />
-                  <div className="h-3 w-16 animate-pulse rounded bg-neutral-100" />
-                </div>
-              </div>
-              <div className="h-6 w-16 animate-pulse rounded-full bg-amber-50" />
-            </div>
-
-            <div className="space-y-2">
-              <div className="h-3 w-16 animate-pulse rounded bg-neutral-100" />
-              <div className="h-5 w-40 max-w-full animate-pulse rounded bg-neutral-200" />
-            </div>
-
-            <div className="flex items-end justify-between gap-4 rounded-2xl bg-neutral-50 p-4">
-              <div className="space-y-2">
-                <div className="h-3 w-20 animate-pulse rounded bg-neutral-200" />
-                <div className="h-7 w-32 animate-pulse rounded bg-neutral-200" />
-              </div>
-              <div className="h-9 w-9 animate-pulse rounded-full bg-white ring-1 ring-neutral-200" />
-            </div>
-
-            <div className="grid grid-cols-2 gap-4 border-t border-neutral-100 pt-4">
-              <div className="space-y-2">
-                <div className="h-3 w-12 animate-pulse rounded bg-neutral-100" />
-                <div className="h-4 w-20 animate-pulse rounded bg-neutral-200" />
-              </div>
-              <div className="space-y-2 border-l border-neutral-100 pl-4">
-                <div className="h-3 w-16 animate-pulse rounded bg-neutral-100" />
-                <div className="h-4 w-20 animate-pulse rounded bg-neutral-200" />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between border-t border-neutral-100 pt-4">
-              <div className="h-3 w-20 animate-pulse rounded bg-neutral-100" />
-              <div className="h-3 w-12 animate-pulse rounded bg-blue-50" />
-            </div>
-          </div>
-        ))}
-      </div>
-    </section>
-  );
+function toCsv(invoices: InvoiceRecord[]) {
+  const escape = (value: string | number) => `"${String(value).replace(/"/g, '""')}"`;
+  const header = ["Invoice", "Client", "Client email", "Issued", "Due", "Currency", "Subtotal", "Tax", "Discount", "Total", "Status"];
+  const rows = invoices.map((invoice) => [
+    invoice.invoiceNumber,
+    invoice.client,
+    invoice.clientEmail ?? "",
+    invoice.issuedOn,
+    invoice.dueOn,
+    invoice.currency,
+    invoice.subtotal,
+    invoice.tax,
+    invoice.discount ?? 0,
+    invoice.amount,
+    statusLabel(invoice.status),
+  ]);
+  return [header, ...rows].map((row) => row.map(escape).join(",")).join("\n");
 }
 
-/* ---------- Page ---------- */
-
-export default function Invoices() {
-  const showToast = useToast();
-  const [filter, setFilter] = useState<(typeof filters)[number]["key"]>("all");
+function Invoices() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const initialStatus = searchParams.get("status");
+  const { loading, user, invoices, invoicesError, hasMultipleBusinesses } = useWorkspace();
+  const [filter, setFilter] = useState<Filter>(
+    initialStatus === "paid" || initialStatus === "unpaid" || initialStatus === "overdue"
+      ? initialStatus
+      : "all",
+  );
   const [query, setQuery] = useState("");
-  const [invoiceList, setInvoiceList] = useState<Invoice[]>([]);
-  const [newInvoiceOpen, setNewInvoiceOpen] = useState(false);
-  const [invoiceNumber, setInvoiceNumber] = useState("");
-  const [userId, setUserId] = useState<string | null>(null);
-  const [businessDetails, setBusinessDetails] =
-    useState<BusinessDetails>(emptyBusinessDetails);
-  const [businessDetailsLoading, setBusinessDetailsLoading] = useState(true);
-  const [businessPromptOpen, setBusinessPromptOpen] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const showSkeleton = useMinimumLoadingTime(loading);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [sort, setSort] = useState<Sort>("newest");
+  const [currencyFilter, setCurrencyFilter] = useState("all");
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const actions = useInvoiceActions({ onDeleted: () => setSelected(new Set()) });
 
-  useEffect(() => {
-    if (!firebaseAuth) {
-      setLoadError(firebaseSetupMessage);
-      setLoading(false);
-      return;
-    }
-
-    let active = true;
-    let businessUserId: string | null = null;
-    let unsubscribeInvoices: (() => void) | undefined;
-    const unsubscribeAuth = onAuthStateChanged(firebaseAuth, (user) => {
-      unsubscribeInvoices?.();
-      businessUserId = user?.uid ?? null;
-      setInvoiceList([]);
-      setLoading(true);
-      setLoadError(null);
-
-      if (!user) {
-        setUserId(null);
-        setBusinessDetails(emptyBusinessDetails);
-        setBusinessDetailsLoading(false);
-        setLoadError("Sign in to view and create your invoices.");
-        setLoading(false);
-        return;
-      }
-
-      setUserId(user.uid);
-      setBusinessDetailsLoading(true);
-      void getBusinessDetails(user.uid)
-        .then((details) => {
-          if (active && businessUserId === user.uid) {
-            setBusinessDetails(details);
-          }
-        })
-        .catch(() => {
-          if (active && businessUserId === user.uid) {
-            setBusinessDetails(emptyBusinessDetails);
-          }
-        })
-        .finally(() => {
-          if (active && businessUserId === user.uid) {
-            setBusinessDetailsLoading(false);
-          }
-        });
-      unsubscribeInvoices = subscribeToUserInvoices(
-        user.uid,
-        (invoices) => {
-          setInvoiceList(invoices);
-          setLoading(false);
-        },
-        (error) => {
-          setLoadError(
-            error instanceof FirebaseError && error.code === "permission-denied"
-              ? "Firestore access is blocked. Publish the owner-only rules from firestore.rules in Firebase Console."
-              : "Could not load invoices. Check your connection and Firebase setup, then try again.",
-          );
-          setLoading(false);
-        },
-      );
-    });
-
-    return () => {
-      active = false;
-      unsubscribeAuth();
-      unsubscribeInvoices?.();
-    };
-  }, []);
-
+  const currencies = useMemo(
+    () => [...new Set(invoices.map((invoice) => invoice.currency))].sort(),
+    [invoices],
+  );
   const counts = useMemo(
     () => ({
-      all: invoiceList.length,
-      paid: invoiceList.filter((i) => i.status === "paid").length,
-      unpaid: invoiceList.filter((i) => i.status === "unpaid").length,
-      overdue: invoiceList.filter((i) => i.status === "overdue").length,
+      all: invoices.length,
+      unpaid: invoices.filter((invoice) => invoice.status === "unpaid").length,
+      overdue: invoices.filter((invoice) => invoice.status === "overdue").length,
+      paid: invoices.filter((invoice) => invoice.status === "paid").length,
     }),
-    [invoiceList],
+    [invoices],
   );
-
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return invoiceList.filter((invoice) => {
-      const matchesFilter = filter === "all" || invoice.status === filter;
-      const matchesQuery =
-        q.length === 0 ||
-        invoice.invoiceNumber.toLowerCase().includes(q) ||
-        invoice.client.toLowerCase().includes(q);
-      return matchesFilter && matchesQuery;
+    return sortInvoices(
+      invoices.filter(
+        (invoice) =>
+          (filter === "all" || invoice.status === filter) &&
+          (currencyFilter === "all" || invoice.currency === currencyFilter) &&
+          (!q ||
+            invoice.invoiceNumber.toLowerCase().includes(q) ||
+            invoice.client.toLowerCase().includes(q) ||
+            (invoice.title ?? "").toLowerCase().includes(q) ||
+            (invoice.clientEmail ?? "").toLowerCase().includes(q)),
+      ),
+      sort,
+    );
+  }, [invoices, filter, currencyFilter, query, sort]);
+
+  if (loading || !user) return <PageSkeleton variant="list" />;
+
+  const selectedInvoices = filtered.filter((invoice) => selected.has(invoice.id));
+  const allSelected = filtered.length > 0 && selectedInvoices.length === filtered.length;
+  const preview = invoices.find((invoice) => invoice.id === previewId) ?? null;
+  const toggle = (id: string) =>
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
     });
-  }, [filter, invoiceList, query]);
 
-  async function handleCreateInvoice(
-    draft: Parameters<typeof createUserInvoice>[1],
-  ) {
-    if (!userId) throw new Error("Sign in before creating an invoice.");
-    const savedBusinessDetails = await getBusinessDetails(userId);
-    if (!hasRequiredBusinessDetails(savedBusinessDetails)) {
-      throw new Error(
-        "Complete your business name and address in Settings > Business details before creating an invoice.",
-      );
-    }
-
-    try {
-      await createUserInvoice(userId, draft);
-    } catch (error) {
-      if (
-        error instanceof FirebaseError &&
-        error.code === "permission-denied"
-      ) {
-        throw new Error(
-          "Firestore blocked this save. Publish the owner-only rules from firestore.rules in Firebase Console.",
-        );
-      }
-      throw new Error(
-        "Could not save this invoice. Check your connection and try again.",
-      );
-    }
+  function exportCsv(list: InvoiceRecord[]) {
+    const blob = new Blob([toCsv(list)], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `invora-invoices-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
   }
 
-  function openNewInvoice() {
-    if (businessDetailsLoading || loading || !userId || loadError) return;
-    if (!hasRequiredBusinessDetails(businessDetails)) {
-      setBusinessPromptOpen(true);
-      return;
-    }
-
-    setInvoiceNumber(generateInvoiceNumber(invoiceList));
-    setNewInvoiceOpen(true);
-  }
-
-  if (showSkeleton) return <InvoiceListSkeleton />;
+  const awaiting = counts.unpaid + counts.overdue;
 
   return (
-    <>
-      <section className="mx-auto space-y-6">
-        {/* Header */}
-        <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-[-0.03em] text-neutral-950 md:text-3xl">
-              Invoices
-            </h1>
-            <p className="mt-2 text-base text-neutral-500">
-              {`${counts.all} invoices in total, ${counts.unpaid + counts.overdue} waiting on payment.`}
-            </p>
-          </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="Invoices"
+        description={
+          invoices.length
+            ? `${invoices.length} ${invoices.length === 1 ? "invoice" : "invoices"} · ${awaiting} awaiting payment`
+            : "Create, send and track every invoice in one place."
+        }
+        actions={
+          <>
+            <ScopeToggle />
+            <ButtonLink href="/dashboard/invoices/new?assistant=1" icon={Sparkles}>
+              Draft with AI
+            </ButtonLink>
+            <ButtonLink href="/dashboard/invoices/new" variant="primary" icon={Plus}>
+              New invoice
+            </ButtonLink>
+          </>
+        }
+      />
 
-          <button
-            type="button"
-            onClick={openNewInvoice}
-            disabled={
-              loading || businessDetailsLoading || !userId || !!loadError
+      {invoicesError ? (
+        <ErrorNotice>{invoicesError}</ErrorNotice>
+      ) : invoices.length === 0 ? (
+        <Card>
+          <EmptyState
+            icon={FileText}
+            title="No invoices yet"
+            description={
+              hasMultipleBusinesses
+                ? "This business has no invoices yet. Create one, or switch to All businesses."
+                : "Your invoices will live here. Create one from scratch or describe it to the AI assistant."
             }
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
-          >
-            <Icon className="h-4 w-4">
-              <path d="M12 5v14M5 12h14" />
-            </Icon>
-            New invoice
-          </button>
-        </div>
-
-        {/* Toolbar: filters + search */}
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex flex-wrap gap-1.5">
-            {filters.map((f) => {
-              const active = filter === f.key;
-              return (
-                <button
-                  key={f.key}
-                  type="button"
-                  onClick={() => setFilter(f.key)}
-                  aria-pressed={active}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
-                    active
-                      ? "bg-blue-600 text-white"
-                      : "bg-white text-neutral-600 ring-1 ring-inset ring-neutral-200 hover:bg-neutral-50"
-                  }`}
-                >
-                  {f.label}
-                  <span
-                    className={`tabular-nums ${active ? "text-blue-100" : "text-neutral-400"}`}
+            action={
+              <>
+                <ButtonLink href="/dashboard/invoices/new?assistant=1" icon={Sparkles}>
+                  Draft with AI
+                </ButtonLink>
+                <ButtonLink href="/dashboard/invoices/new" variant="primary" icon={Plus}>
+                  Create invoice
+                </ButtonLink>
+              </>
+            }
+          />
+        </Card>
+      ) : (
+        <Card className="overflow-hidden">
+          {/* Toolbar */}
+          <div className="flex flex-col gap-3 border-b border-slate-100 p-3 sm:p-4 xl:flex-row xl:items-center xl:justify-between">
+            <Segmented
+              label="Filter by status"
+              value={filter}
+              onChange={(value) => {
+                setFilter(value);
+                setSelected(new Set());
+              }}
+              options={[
+                { value: "all", label: "All", count: counts.all },
+                { value: "unpaid", label: "Open", count: counts.unpaid },
+                { value: "overdue", label: "Overdue", count: counts.overdue },
+                { value: "paid", label: "Paid", count: counts.paid },
+              ]}
+            />
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <label className="relative block sm:w-64">
+                <span className="sr-only">Search invoices</span>
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder="Search number, client, title"
+                  className={cn(inputClass, "h-9 pl-9")}
+                />
+              </label>
+              <div className="flex gap-2">
+                {currencies.length > 1 && (
+                  <select
+                    aria-label="Filter by currency"
+                    value={currencyFilter}
+                    onChange={(event) => setCurrencyFilter(event.target.value)}
+                    className={cn(inputClass, "h-9 w-auto pr-8 text-13")}
                   >
-                    {counts[f.key]}
-                  </span>
-                </button>
-              );
-            })}
+                    <option value="all">All currencies</option>
+                    {currencies.map((code) => (
+                      <option key={code}>{code}</option>
+                    ))}
+                  </select>
+                )}
+                <label className="relative">
+                  <span className="sr-only">Sort invoices</span>
+                  <ArrowUpDown className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <select
+                    value={sort}
+                    onChange={(event) => setSort(event.target.value as Sort)}
+                    className={cn(inputClass, "h-9 w-auto pl-8 pr-8 text-13")}
+                  >
+                    {Object.entries(sortLabels).map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <Button
+                  size="icon"
+                  icon={Download}
+                  aria-label="Export as CSV"
+                  title="Export as CSV"
+                  onClick={() => exportCsv(filtered)}
+                  disabled={!filtered.length}
+                />
+              </div>
+            </div>
           </div>
 
-          <label className="relative block sm:w-64">
-            <span className="sr-only">Search invoices</span>
-            <Icon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400">
-              {SearchPaths}
-            </Icon>
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search invoice or client"
-              className="h-10 w-full rounded-xl border border-neutral-200 bg-white pl-9 pr-3 text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
-            />
-          </label>
-        </div>
-
-        {/* List */}
-        <div className="overflow-hidden rounded-3xl">
-          {loadError ? (
-            <p
-              role="alert"
-              className="px-6 py-16 text-center text-sm text-rose-700"
-            >
-              {loadError}
-            </p>
-          ) : filtered.length === 0 ? (
-            <div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
-              <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-neutral-50 text-neutral-400">
-                <Icon className="h-6 w-6">{DocumentPaths}</Icon>
+          {/* Bulk bar */}
+          {selectedInvoices.length > 0 && (
+            <div className="flex animate-pop-in flex-wrap items-center gap-2 border-b border-brand-100 bg-brand-50/50 px-4 py-2.5">
+              <span className="text-13 font-medium text-ink">
+                {selectedInvoices.length} selected
               </span>
-              <p className="text-sm font-medium text-neutral-900">
-                {invoiceList.length === 0
-                  ? "No invoices yet"
-                  : "No invoices match this search"}
-              </p>
-              <p className="text-sm text-neutral-500">
-                {invoiceList.length === 0
-                  ? "Create your first invoice to see it here."
-                  : "Try a different name, invoice number, or filter."}
-              </p>
+              <div className="ml-auto flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  icon={CircleCheck}
+                  loading={actions.busyId === "bulk"}
+                  disabled={selectedInvoices.every((invoice) => invoice.status === "paid")}
+                  onClick={async () => {
+                    await actions.markPaid(selectedInvoices);
+                    setSelected(new Set());
+                  }}
+                >
+                  Mark paid
+                </Button>
+                <Button size="sm" icon={Download} onClick={() => exportCsv(selectedInvoices)}>
+                  Export
+                </Button>
+                <Button
+                  size="sm"
+                  icon={Trash2}
+                  className="text-rose-700 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+                  onClick={() => actions.requestDelete(selectedInvoices)}
+                >
+                  Delete
+                </Button>
+                <Button size="icon-sm" variant="ghost" icon={X} aria-label="Clear selection" onClick={() => setSelected(new Set())} />
+              </div>
             </div>
+          )}
+
+          {filtered.length === 0 ? (
+            <EmptyState
+              icon={SearchX}
+              title="No matching invoices"
+              description="Try a different search, status or currency."
+              action={
+                <Button
+                  onClick={() => {
+                    setQuery("");
+                    setFilter("all");
+                    setCurrencyFilter("all");
+                  }}
+                >
+                  Clear filters
+                </Button>
+              }
+            />
           ) : (
             <>
-              {/* Invoice cards */}
-              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                {filtered.map((invoice) => (
-                  <Link
-                    key={invoice.id}
-                    href={`/dashboard/invoices/${invoice.id}`}
-                    className="group relative overflow-hidden rounded-3xl border border-neutral-200 bg-white p-5 transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
-                  >
-                    {/* Top row */}
-                    <div className="relative flex items-start justify-between gap-4">
-                      <div className="flex items-center gap-3">
-                        <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-50 text-blue-600 transition-colors group-hover:bg-blue-600 group-hover:text-white">
-                          <Icon className="h-5 w-5">{DocumentPaths}</Icon>
-                        </span>
-
-                        <div>
-                          <p className="text-sm font-semibold text-neutral-950">
+              {/* Desktop table */}
+              <div className="relative hidden overflow-x-auto md:block">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="bg-slate-50/60 text-xs text-slate-500">
+                      <th className="w-10 py-2.5 pl-4">
+                        <input
+                          type="checkbox"
+                          aria-label="Select all invoices"
+                          checked={allSelected}
+                          onChange={() =>
+                            setSelected(allSelected ? new Set() : new Set(filtered.map((invoice) => invoice.id)))
+                          }
+                          className="h-4 w-4 rounded border-slate-300 accent-brand-600"
+                        />
+                      </th>
+                      <th className="px-3 py-2.5 font-medium">Invoice</th>
+                      <th className="px-3 py-2.5 font-medium">Client</th>
+                      <th className="px-3 py-2.5 font-medium">Issued</th>
+                      <th className="px-3 py-2.5 font-medium">Due</th>
+                      <th className="px-3 py-2.5 text-right font-medium">Amount</th>
+                      <th className="px-3 py-2.5 font-medium">Status</th>
+                      <th className="w-24 px-3 py-2.5">
+                        <span className="sr-only">Actions</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filtered.map((invoice) => (
+                      <tr
+                        key={invoice.id}
+                        onClick={() => router.push(`/dashboard/invoices/${invoice.id}`)}
+                        className={cn(
+                          "group cursor-pointer transition-colors hover:bg-slate-50/70",
+                          selected.has(invoice.id) && "bg-brand-50/40",
+                        )}
+                      >
+                        <td className="py-3 pl-4" onClick={(event) => event.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${invoice.invoiceNumber}`}
+                            checked={selected.has(invoice.id)}
+                            onChange={() => toggle(invoice.id)}
+                            className="h-4 w-4 rounded border-slate-300 accent-brand-600"
+                          />
+                        </td>
+                        <td className="px-3 py-3">
+                          <Link
+                            href={`/dashboard/invoices/${invoice.id}`}
+                            onClick={(event) => event.stopPropagation()}
+                            className="font-medium tabular-nums text-ink hover:text-brand-600"
+                          >
                             {invoice.invoiceNumber}
+                          </Link>
+                          {invoice.title && (
+                            <p className="max-w-52 truncate text-xs text-slate-500">{invoice.title}</p>
+                          )}
+                        </td>
+                        <td className="max-w-52 px-3 py-3">
+                          <p className="truncate text-slate-700">{invoice.client}</p>
+                          {invoice.clientEmail && (
+                            <p className="truncate text-xs text-slate-400">{invoice.clientEmail}</p>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-slate-500">{formatDate(invoice.issuedOn)}</td>
+                        <td className="whitespace-nowrap px-3 py-3">
+                          <p className={invoice.status === "overdue" ? "text-rose-600" : "text-slate-500"}>
+                            {formatDate(invoice.dueOn)}
                           </p>
-
-                          <p className="mt-0.5 text-xs text-neutral-400">
-                            Invoice
-                          </p>
-                        </div>
-                      </div>
-
-                      <StatusPill status={invoice.status} />
-                    </div>
-
-                    {/* Client */}
-                    <div className="relative mt-6">
-                      <p className="text-xs font-medium uppercase tracking-wide text-neutral-400">
-                        Billed to
-                      </p>
-
-                      <p className="mt-1 text-base font-semibold text-neutral-900">
-                        {invoice.client}
-                      </p>
-                    </div>
-
-                    {/* Amount */}
-                    <div className="relative mt-6 rounded-2xl bg-neutral-50 p-4 transition-colors group-hover:bg-blue-50/60">
-                      <div className="flex items-end justify-between gap-4">
-                        <div>
-                          <p className="text-xs font-medium text-neutral-400">
-                            Total amount
-                          </p>
-
-                          <p className="mt-1 text-2xl font-semibold tracking-[-0.03em] text-neutral-950">
-                            {formatAmount(invoice)}
-                          </p>
-                        </div>
-
-                        <span className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-neutral-400 shadow-sm ring-1 ring-neutral-200 transition-all group-hover:bg-blue-600 group-hover:text-white group-hover:ring-blue-600">
-                          <Icon className="h-4 w-4">
-                            <path d="M5 12h14" />
-                            <path d="m13 6 6 6-6 6" />
-                          </Icon>
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Dates */}
-                    <div className="relative mt-5 grid grid-cols-2 gap-4 border-t border-neutral-100 pt-4">
-                      <div>
-                        <p className="text-xs text-neutral-400">Issued</p>
-
-                        <p className="mt-1 text-sm font-medium text-neutral-700">
-                          {formatDate(invoice.issuedOn)}
-                        </p>
-                      </div>
-
-                      <div className="border-l border-neutral-100 pl-4">
-                        <p className="text-xs text-neutral-400">Due date</p>
-
-                        <p
-                          className={`mt-1 text-sm font-medium ${
-                            invoice.status === "overdue"
-                              ? "text-red-600"
-                              : "text-neutral-700"
-                          }`}
-                        >
-                          {formatDate(invoice.dueOn)}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Bottom hover indicator */}
-                    <div className="relative mt-5 flex items-center justify-between text-xs font-medium">
-                      <span className="text-neutral-400 transition-colors group-hover:text-neutral-600">
-                        View invoice
-                      </span>
-
-                      <span className="text-blue-600 opacity-0 transition-all duration-200 group-hover:translate-x-1 group-hover:opacity-100">
-                        View →
-                      </span>
-                    </div>
-                  </Link>
-                ))}
+                          {invoice.status !== "paid" && (
+                            <p className={cn("text-xs", invoice.status === "overdue" ? "text-rose-500" : "text-slate-400")}>
+                              {describeDue(invoice.dueOn)}
+                            </p>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-right font-medium tabular-nums text-ink">
+                          {formatMoney(invoice.amount, invoice.currency)}
+                        </td>
+                        <td className="px-3 py-3">
+                          <StatusBadge status={invoice.status} />
+                        </td>
+                        <td className="px-3 py-2" onClick={(event) => event.stopPropagation()}>
+                          <div className="flex items-center justify-end gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewId(invoice.id)}
+                              className="hidden h-8 rounded-md px-2 text-xs font-medium text-slate-500 opacity-0 transition-opacity hover:bg-slate-100 hover:text-ink group-hover:opacity-100 focus-visible:opacity-100 lg:block"
+                            >
+                              Preview
+                            </button>
+                            <RowMenu
+                              label={`Actions for ${invoice.invoiceNumber}`}
+                              items={actions.actionsFor(invoice, { onPreview: () => setPreviewId(invoice.id) })}
+                            />
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
+
+              {/* Mobile cards */}
+              <ul className="divide-y divide-slate-100 md:hidden">
+                {filtered.map((invoice) => (
+                  <li key={invoice.id} className="flex items-start gap-3 px-4 py-3.5">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${invoice.invoiceNumber}`}
+                      checked={selected.has(invoice.id)}
+                      onChange={() => toggle(invoice.id)}
+                      className="mt-1 h-4 w-4 rounded border-slate-300 accent-brand-600"
+                    />
+                    <Link href={`/dashboard/invoices/${invoice.id}`} className="min-w-0 flex-1">
+                      <div className="flex items-start justify-between gap-3">
+                        <p className="truncate text-sm font-medium text-ink">{invoice.client}</p>
+                        <p className="shrink-0 text-sm font-semibold tabular-nums text-ink">
+                          {formatMoney(invoice.amount, invoice.currency)}
+                        </p>
+                      </div>
+                      <div className="mt-1 flex items-center justify-between gap-3">
+                        <p className="truncate text-xs text-slate-500">
+                          {invoice.invoiceNumber} ·{" "}
+                          {invoice.status === "paid" ? `Issued ${formatDate(invoice.issuedOn, "dayMonth")}` : describeDue(invoice.dueOn)}
+                        </p>
+                        <StatusBadge status={invoice.status} />
+                      </div>
+                    </Link>
+                    <RowMenu label={`Actions for ${invoice.invoiceNumber}`} items={actions.actionsFor(invoice)} />
+                  </li>
+                ))}
+              </ul>
+              <p className="border-t border-slate-100 px-4 py-3 text-xs text-slate-500">
+                Showing {filtered.length} of {invoices.length}
+              </p>
             </>
           )}
-        </div>
-      </section>
-      <NewInvoiceModal
-        open={newInvoiceOpen}
-        invoiceNumber={invoiceNumber}
-        businessDetails={businessDetails}
-        onClose={() => setNewInvoiceOpen(false)}
-        onCreate={async (draft) => {
-          await handleCreateInvoice(draft);
-          showToast("Invoice created successfully");
-          setNewInvoiceOpen(false);
-        }}
-      />
-      {businessPromptOpen && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center bg-slate-950/45 p-4">
-          <section
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="business-required-title"
-            aria-describedby="business-required-description"
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
-          >
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50 text-blue-700">
-              <Icon className="h-5 w-5">
-                <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z" />
-                <path d="M14 3v5h5" />
-              </Icon>
-            </div>
-            <h2
-              id="business-required-title"
-              className="mt-4 text-lg font-semibold text-slate-900"
-            >
-              Add your business details first
-            </h2>
-            <p
-              id="business-required-description"
-              className="mt-2 text-sm leading-6 text-slate-600"
-            >
-              Add your business name and address in Settings before creating an
-              invoice. You can close this message, but invoice creation will
-              stay unavailable until those details are saved.
-            </p>
-            <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <button
-                type="button"
-                onClick={() => setBusinessPromptOpen(false)}
-                className="h-10 rounded-lg px-4 text-sm font-medium text-slate-600 hover:bg-slate-100"
-              >
-                Close
-              </button>
-              <Link
-                href="/dashboard/settings-page#business"
-                onClick={() => setBusinessPromptOpen(false)}
-                className="inline-flex h-10 items-center justify-center rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700"
-              >
-                Go to business settings
-              </Link>
-            </div>
-          </section>
-        </div>
+        </Card>
       )}
-    </>
+
+      <Drawer
+        open={preview !== null}
+        onClose={() => setPreviewId(null)}
+        title={preview ? `${preview.invoiceNumber} · ${preview.client}` : ""}
+        width="sm:max-w-2xl"
+        footer={
+          preview && (
+            <>
+              {preview.status !== "paid" && (
+                <ButtonLink href={`/dashboard/invoices/${preview.id}/edit`} icon={Pencil}>
+                  Edit
+                </ButtonLink>
+              )}
+              <Button icon={Mail} onClick={() => void actions.send(preview)}>
+                Send
+              </Button>
+              <ButtonLink href={`/dashboard/invoices/${preview.id}`} variant="primary" icon={ExternalLink}>
+                Open
+              </ButtonLink>
+            </>
+          )
+        }
+      >
+        {preview && (
+          <div className="bg-slate-50 p-4 sm:p-6">
+            <InvoiceDocument invoice={preview} />
+          </div>
+        )}
+      </Drawer>
+      {actions.dialogs}
+    </div>
+  );
+}
+
+export default function InvoicesPage() {
+  return (
+    <Suspense fallback={<PageSkeleton variant="list" />}>
+      <Invoices />
+    </Suspense>
   );
 }

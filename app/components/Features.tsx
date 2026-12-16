@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Link2 } from "lucide-react";
+import { Building2, Link2, Palette, Users } from "lucide-react";
 
 function Icon({ children }: { children: ReactNode }) {
   return (
@@ -41,27 +41,45 @@ const ChartIcon = () => (
 const features: { icon: ReactNode; title: string; description: string }[] = [
   {
     icon: <DocumentIcon />,
-    title: "Professional invoices in seconds",
+    title: "Professional invoices with a live preview",
     description:
-      "Add line items, taxes and discounts and watch the totals update as you type. No spreadsheets, no formatting.",
+      "Add line items, tax and discounts as a percentage or an amount, and watch the invoice update beside the form as you type.",
   },
   {
     icon: <SparkleIcon />,
+    title: "Draft invoices with AI",
+    description:
+      "Describe the job in a sentence and Invora fills in the invoice for you. Nothing is saved until you review it.",
+  },
+  {
+    icon: <Palette className="h-6 w-6" />,
     title: "Your brand on every invoice",
     description:
-      "Upload your logo so every invoice looks like it came from you.",
+      "Save up to three logos per business, pick an accent colour and choose a Classic or Modern layout.",
   },
   {
     icon: <Link2 />,
-    title: "Share invoices with a link",
+    title: "Share, send or download",
     description:
-      "Send clients a read-only invoice link they can open without signing in.",
+      "Send clients a secure link they can open without signing in, email it from your dashboard, or download a PDF.",
   },
   {
     icon: <ChartIcon />,
-    title: "See who has paid at a glance",
+    title: "Revenue dashboard and analytics",
     description:
-      "Know what is paid, pending or overdue without opening a single invoice.",
+      "See what is paid, open or overdue at a glance, with revenue charts, top clients and payment timing.",
+  },
+  {
+    icon: <Users className="h-6 w-6" />,
+    title: "A home for your clients",
+    description:
+      "Save client details once, reuse them on every invoice, and see each client's history and outstanding balance.",
+  },
+  {
+    icon: <Building2 className="h-6 w-6" />,
+    title: "Run more than one business",
+    description:
+      "Keep several businesses in one account, each with its own details, branding and invoices.",
   },
 ];
 

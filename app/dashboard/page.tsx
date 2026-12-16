@@ -1,56 +1,62 @@
 "use client";
 
 import Link from "next/link";
-import { FirebaseError } from "firebase/app";
-import { onAuthStateChanged } from "firebase/auth";
-import { useContext, useEffect, useState, type ReactNode } from "react";
-import { formatCurrencyAmount } from "../../lib/currency";
-import { firebaseAuth, firebaseSetupMessage } from "../../lib/firebase";
-import { useMinimumLoadingTime } from "../../lib/useMinimumLoadingTime";
-import { DashboardNameContext } from "./layout";
+import { useRouter } from "next/navigation";
 import {
-  subscribeToUserInvoices,
-  type InvoiceRecord,
-} from "../../lib/invoices";
-
-/* ---------- Icons ---------- */
-
-function Icon({
-  children,
-  className = "h-5 w-5",
-}: {
-  children: ReactNode;
-  className?: string;
-}) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={className}
-    >
-      {children}
-    </svg>
-  );
-}
-
-const ClockPaths = (
-  <>
-    <circle cx="12" cy="12" r="9" />
-    <path d="M12 7v5l3 2" />
-  </>
-);
-
-const CheckPaths = (
-  <>
-    <circle cx="12" cy="12" r="9" />
-    <path d="m8.5 12.5 2.5 2.5 4.5-5" />
-  </>
-);
+  ArrowRight,
+  Building2,
+  CalendarDays,
+  CircleAlert,
+  CircleCheck,
+  Clock3,
+  FileText,
+  FilePlus2,
+  Plus,
+  Sparkles,
+  UserPlus,
+  Wallet,
+  type LucideIcon,
+} from "lucide-react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  compareWindows,
+  paymentDate,
+  revenueSeries,
+  sumAmounts,
+  topClients,
+  type Granularity,
+} from "../../lib/analytics";
+import {
+  describeDue,
+  formatDate,
+  formatMoney,
+  plural,
+  timeAgo,
+} from "../../lib/format";
+import type { InvoiceRecord } from "../../lib/invoices";
+import BusinessMark from "../components/BusinessMark";
+import { RankedBars, RevenueChart, Sparkline } from "../components/charts";
+import {
+  ButtonLink,
+  Card,
+  CardHeader,
+  EmptyState,
+  ErrorNotice,
+  Segmented,
+  StatusBadge,
+  Trend,
+  cn,
+} from "../components/ui/primitives";
+import {
+  CurrencyPicker,
+  PageSkeleton,
+  RowMenu,
+  ScopeToggle,
+  useReportingCurrency,
+} from "./components/shared";
+import { notificationIcon } from "./notifications-page/appearance";
+import { useInvoiceActions } from "./invoices/components/useInvoiceActions";
+import { useWorkspace } from "./workspace";
 
 function greetingForHour(hour: number) {
   if (hour < 12) return "Good morning";
@@ -58,433 +64,704 @@ function greetingForHour(hour: number) {
   return "Good evening";
 }
 
-function summarizeAmounts(invoices: InvoiceRecord[], currencies = invoices) {
-  const totals = new Map<string, number>(
-    currencies.map((invoice) => [invoice.currency, 0] as const),
-  );
-  for (const invoice of invoices) {
-    totals.set(
-      invoice.currency,
-      (totals.get(invoice.currency) ?? 0) + invoice.amount,
-    );
-  }
+const fullDate = new Intl.DateTimeFormat("en-GB", {
+  weekday: "long",
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+});
 
-  return [...totals].map(([currency, amount]) => ({ currency, amount }));
+function useNow() {
+  const [now, setNow] = useState<Date | null>(null);
+  useEffect(() => {
+    const update = () => setNow(new Date());
+    const first = window.setTimeout(update, 0);
+    const interval = window.setInterval(update, 60_000);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(interval);
+    };
+  }, []);
+  return now;
 }
 
-function DashboardSkeleton() {
+function KpiCard({
+  label,
+  icon: Icon,
+  value,
+  sub,
+  footer,
+  href,
+  spark,
+  sparkColor,
+  tone = "default",
+}: {
+  label: string;
+  icon: LucideIcon;
+  value: string;
+  sub: string;
+  footer: ReactNode;
+  href: string;
+  spark?: number[];
+  sparkColor?: string;
+  tone?: "default" | "warning" | "danger" | "good";
+}) {
   return (
-    <div
-      aria-label="Loading dashboard"
-      aria-busy="true"
-      className="mx-auto space-y-6 lg:space-y-8"
+    <Link
+      href={href}
+      className="group flex flex-col rounded-xl border border-slate-200/80 bg-white p-5 transition-[border-color,transform] duration-200 hover:-translate-y-0.5 hover:border-slate-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
     >
-      <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-        <div className="w-full space-y-3">
-          <div className="h-5 w-36 animate-pulse rounded bg-neutral-200" />
-          <div className="h-9 w-64 max-w-full animate-pulse rounded bg-neutral-200" />
-          <div className="h-5 w-80 max-w-full animate-pulse rounded bg-neutral-100" />
-        </div>
-        <div className="h-11 w-36 animate-pulse rounded-xl bg-neutral-200" />
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-13 font-medium text-slate-500">{label}</p>
+        <span
+          className={cn(
+            "flex h-7 w-7 items-center justify-center rounded-md",
+            tone === "default" && "bg-brand-50 text-brand-600",
+            tone === "good" && "bg-emerald-50 text-emerald-600",
+            tone === "warning" && "bg-amber-50 text-amber-600",
+            tone === "danger" && "bg-rose-50 text-rose-600",
+          )}
+        >
+          <Icon className="h-4 w-4" aria-hidden="true" />
+        </span>
       </div>
+      <p className="mt-3 truncate text-26 font-semibold leading-tight tracking-[-0.02em] tabular-nums text-ink">
+        {value}
+      </p>
+      <p className="mt-1 text-xs text-slate-500">{sub}</p>
+      {spark && <Sparkline values={spark} color={sparkColor} className="mt-3" />}
+      <div className="h-4" />
+      <div className="mt-auto flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
+        {footer}
+        <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-300 transition-[color,transform] group-hover:translate-x-0.5 group-hover:text-brand-600" />
+      </div>
+    </Link>
+  );
+}
 
-      <section className="rounded-4xl bg-blue-600 p-7 sm:p-10">
-        <div className="flex flex-col gap-8 sm:flex-row sm:items-end sm:justify-between">
-          <div className="space-y-4">
-            <div className="h-4 w-28 animate-pulse rounded bg-blue-400/70" />
-            <div className="h-10 w-48 animate-pulse rounded bg-white/25 sm:h-14" />
-            <div className="h-5 w-36 animate-pulse rounded bg-blue-400/70" />
-          </div>
-          <div className="space-y-2 rounded-2xl bg-white/10 px-5 py-4 sm:w-32">
-            <div className="h-8 w-20 animate-pulse rounded bg-white/25" />
-            <div className="h-4 w-24 animate-pulse rounded bg-blue-400/70" />
-          </div>
-        </div>
+const quickActions: Array<{
+  label: string;
+  description: string;
+  href: string;
+  icon: LucideIcon;
+}> = [
+  {
+    label: "New invoice",
+    description: "Start from a blank invoice",
+    href: "/dashboard/invoices/new",
+    icon: FilePlus2,
+  },
+  {
+    label: "Draft with AI",
+    description: "Describe the work in plain words",
+    href: "/dashboard/invoices/new?assistant=1",
+    icon: Sparkles,
+  },
+  {
+    label: "Add client",
+    description: "Save contact details for reuse",
+    href: "/dashboard/clients?new=1",
+    icon: UserPlus,
+  },
+  {
+    label: "Business profile",
+    description: "Logos, colours and payment details",
+    href: "/dashboard/settings-page?section=businesses",
+    icon: Building2,
+  },
+];
 
-        <div className="mt-10">
-          <div className="flex h-4 overflow-hidden rounded-full bg-white/10">
-            <div className="h-full w-1/2 animate-pulse rounded-l-full bg-white/70" />
-            <div className="h-full w-1/2 animate-pulse rounded-r-full bg-amber-300/80" />
+/** One line on where things stand, from the same figures as the cards below. */
+function StatusLine({
+  hasInvoices,
+  open,
+  overdue,
+  nextDue,
+  currency,
+  now,
+}: {
+  hasInvoices: boolean;
+  open: InvoiceRecord[];
+  overdue: InvoiceRecord[];
+  nextDue?: { dueOn: string };
+  currency: string;
+  now: Date | null;
+}) {
+  let tone: "neutral" | "good" | "warning" | "danger" = "neutral";
+  let text: ReactNode = "Create your first invoice and your figures will appear here.";
+  if (hasInvoices && overdue.length) {
+    tone = "danger";
+    text = (
+      <>
+        <span className="font-semibold text-ink tabular-nums">
+          {formatMoney(sumAmounts(overdue), currency)}
+        </span>{" "}
+        is overdue across {plural(overdue.length, "invoice")}. A quick follow-up
+        usually gets it paid.
+      </>
+    );
+  } else if (hasInvoices && open.length) {
+    tone = "warning";
+    text = (
+      <>
+        <span className="font-semibold text-ink tabular-nums">
+          {formatMoney(sumAmounts(open), currency)}
+        </span>{" "}
+        awaiting payment across {plural(open.length, "invoice")}
+        {nextDue ? `, next ${describeDue(nextDue.dueOn, now ?? undefined).toLowerCase()}` : ""}.
+      </>
+    );
+  } else if (hasInvoices) {
+    tone = "good";
+    text = `You're all caught up. Every ${currency} invoice has been paid.`;
+  }
+  return (
+    <p className="mt-3 flex items-start gap-2.5 text-sm leading-6 text-slate-600">
+      <span
+        aria-hidden="true"
+        className={cn(
+          "mt-2.25 h-1.5 w-1.5 shrink-0 rounded-full",
+          tone === "neutral" && "bg-slate-300",
+          tone === "good" && "bg-emerald-500",
+          tone === "warning" && "bg-amber-500",
+          tone === "danger" && "bg-rose-500",
+        )}
+      />
+      <span>{text}</span>
+    </p>
+  );
+}
+
+export default function Dashboard() {
+  const router = useRouter();
+  const now = useNow();
+  const {
+    user,
+    loading,
+    invoices,
+    invoicesError,
+    notifications,
+    activeBusiness,
+    canCreateInvoices,
+    showAllBusinesses,
+    hasMultipleBusinesses,
+  } = useWorkspace();
+  const { currency, currencies, setCurrency } = useReportingCurrency(invoices);
+  const [granularity, setGranularity] = useState<Granularity>("month");
+  const actions = useInvoiceActions();
+
+  const figures = useMemo(() => {
+    const inCurrency = invoices.filter((invoice) => invoice.currency === currency);
+    const paid = inCurrency.filter((invoice) => invoice.status === "paid");
+    const open = inCurrency.filter((invoice) => invoice.status !== "paid");
+    const overdue = inCurrency.filter((invoice) => invoice.status === "overdue");
+    const weekly = revenueSeries(invoices, currency, "week", 12);
+    const collectedTrend = compareWindows(inCurrency, 30, (invoice) =>
+      invoice.status === "paid"
+        ? { date: paymentDate(invoice), amount: invoice.amount }
+        : null,
+    );
+    const paidCountTrend = compareWindows(inCurrency, 30, (invoice) =>
+      invoice.status === "paid" ? { date: paymentDate(invoice), amount: 1 } : null,
+    );
+    const oldestOverdue = [...overdue].sort((a, b) => a.dueOn.localeCompare(b.dueOn))[0];
+    const nextDue = [...open]
+      .filter((invoice) => invoice.status === "unpaid")
+      .sort((a, b) => a.dueOn.localeCompare(b.dueOn))[0];
+    return {
+      paid,
+      open,
+      overdue,
+      weekly,
+      collectedTrend,
+      paidCountTrend,
+      oldestOverdue,
+      nextDue,
+      otherCurrencies: currencies.filter((code) => code !== currency),
+    };
+  }, [invoices, currency, currencies]);
+
+  const chartData = useMemo(
+    () =>
+      revenueSeries(
+        invoices,
+        currency,
+        granularity,
+        granularity === "week" ? 12 : granularity === "month" ? 12 : 5,
+      ),
+    [invoices, currency, granularity],
+  );
+
+  if (loading || !user) return <PageSkeleton />;
+
+  const firstName = user.name === "Account" ? "" : user.name.split(" ")[0];
+  const businessName = showAllBusinesses
+    ? "All businesses"
+    : activeBusiness?.name || "Your business";
+  const recent = invoices.slice(0, 6);
+  const outstanding = invoices
+    .filter((invoice) => invoice.status !== "paid")
+    .sort((first, second) => first.dueOn.localeCompare(second.dueOn))
+    .slice(0, 5);
+  const clients = topClients(invoices, currency, 5);
+  const activity = notifications.slice(0, 6);
+
+  return (
+    <div className="space-y-8">
+      {/* Overview */}
+      <section
+        aria-label="Overview"
+        className="relative overflow-hidden rounded-2xl border border-slate-200/80 bg-slate-50/50"
+      >
+        {/* Quiet texture on the right; purely decorative. */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 hidden w-2/3 bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] bg-size-[16px_16px] opacity-60 mask-[linear-gradient(to_left,black,transparent)] sm:block"
+        />
+        <div className="relative flex flex-col gap-6 p-5 sm:p-7 lg:flex-row lg:items-center lg:justify-between lg:gap-10 lg:p-8">
+          <div className="flex min-w-0 items-start gap-4 sm:gap-5">
+            {activeBusiness && !showAllBusinesses && (
+              <span className="hidden sm:block">
+                <BusinessMark business={activeBusiness} size="lg" />
+              </span>
+            )}
+            <div className="min-w-0">
+              <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-13 font-medium text-slate-500">
+                <span className="inline-flex items-center gap-1.5" suppressHydrationWarning>
+                  <CalendarDays className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                  {now ? fullDate.format(now) : "\u00a0"}
+                </span>
+                <span aria-hidden="true" className="text-slate-300">/</span>
+                <span className="truncate text-slate-700">{businessName}</span>
+              </p>
+              <h1 className="mt-2 text-26 font-semibold leading-tight tracking-tight text-ink sm:text-28">
+                {now ? greetingForHour(now.getHours()) : "Welcome back"}
+                {firstName ? `, ${firstName}` : ""}
+              </h1>
+              <StatusLine
+                hasInvoices={invoices.length > 0 && !invoicesError}
+                open={figures.open}
+                overdue={figures.overdue}
+                nextDue={figures.nextDue}
+                currency={currency}
+                now={now}
+              />
+            </div>
           </div>
-          <div className="mt-6 grid gap-6 sm:grid-cols-2">
-            {[0, 1].map((item) => (
-              <div key={item} className="space-y-3">
-                <div className="h-5 w-24 animate-pulse rounded bg-white/20" />
-                <div className="h-7 w-40 animate-pulse rounded bg-white/30" />
-                <div className="h-4 w-48 max-w-full animate-pulse rounded bg-blue-400/70" />
-              </div>
-            ))}
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <ScopeToggle />
+            <ButtonLink href="/dashboard/invoices/new?assistant=1" icon={Sparkles} className="bg-white">
+              Draft with AI
+            </ButtonLink>
+            <ButtonLink href="/dashboard/invoices/new" variant="primary" icon={Plus}>
+              Create invoice
+            </ButtonLink>
           </div>
         </div>
       </section>
 
-      <div className="grid gap-4 md:grid-cols-2 lg:gap-6">
-        {[0, 1].map((item) => (
-          <div
-            key={item}
-            className="space-y-7 rounded-3xl border border-neutral-200 bg-white p-7"
-          >
-            <div className="flex items-center gap-3">
-              <div className="h-10 w-10 animate-pulse rounded-xl bg-neutral-100" />
-              <div className="h-5 w-32 animate-pulse rounded bg-neutral-100" />
-            </div>
-            <div className="flex items-end justify-between gap-6">
-              <div className="space-y-2">
-                <div className="h-6 w-28 animate-pulse rounded bg-neutral-200" />
-                <div className="h-4 w-32 animate-pulse rounded bg-neutral-100" />
-              </div>
-              <div className="h-8 w-24 animate-pulse rounded bg-neutral-200" />
-            </div>
-            <div className="h-10 border-t border-neutral-100 pt-5">
-              <div className="h-4 w-36 animate-pulse rounded bg-neutral-100" />
+      {!canCreateInvoices && (
+        <div className="flex flex-col gap-4 rounded-xl border border-brand-100 bg-brand-50/50 p-5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white text-brand-600 ring-1 ring-brand-100">
+              <Building2 className="h-4 w-4" />
+            </span>
+            <div>
+              <p className="text-sm font-semibold text-ink">Finish your business profile</p>
+              <p className="mt-0.5 text-sm text-slate-600">
+                Add your business name and address to start creating invoices.
+              </p>
             </div>
           </div>
-        ))}
-      </div>
-
-      <div className="flex items-start gap-3.5 rounded-2xl bg-neutral-100 p-5">
-        <div className="h-8 w-8 shrink-0 animate-pulse rounded-lg bg-white" />
-        <div className="w-full space-y-2 pt-1">
-          <div className="h-4 w-full max-w-xl animate-pulse rounded bg-neutral-200" />
-          <div className="h-4 w-full max-w-2xl animate-pulse rounded bg-neutral-200" />
+          <ButtonLink href="/dashboard/settings-page?section=businesses" variant="dark">
+            Set up business
+          </ButtonLink>
         </div>
-      </div>
-    </div>
-  );
-}
+      )}
 
-/* ---------- Page ---------- */
-
-export default function Dashboard() {
-  const dashboardName = useContext(DashboardNameContext);
-  const [greeting, setGreeting] = useState("");
-  const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
-  const [loading, setLoading] = useState(true);
-  const showSkeleton = useMinimumLoadingTime(loading);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const firstName =
-    dashboardName === "Account" ? "" : dashboardName.split(" ")[0];
-
-  useEffect(() => {
-    const updateGreeting = () =>
-      setGreeting(greetingForHour(new Date().getHours()));
-    updateGreeting();
-    const intervalId = setInterval(updateGreeting, 60_000);
-    return () => clearInterval(intervalId);
-  }, []);
-
-  useEffect(() => {
-    if (!firebaseAuth) {
-      setLoadError(firebaseSetupMessage);
-      setLoading(false);
-      return;
-    }
-
-    let unsubscribeInvoices: (() => void) | undefined;
-    const unsubscribeAuth = onAuthStateChanged(firebaseAuth, (user) => {
-      unsubscribeInvoices?.();
-      setInvoices([]);
-      setLoading(true);
-      setLoadError(null);
-
-      if (!user) {
-        setLoadError("Sign in to view your invoice dashboard.");
-        setLoading(false);
-        return;
-      }
-
-      unsubscribeInvoices = subscribeToUserInvoices(
-        user.uid,
-        (records) => {
-          setInvoices(records);
-          setLoading(false);
-        },
-        (error) => {
-          setLoadError(
-            error instanceof FirebaseError && error.code === "permission-denied"
-              ? "Firestore access is blocked. Publish the owner-only rules from firestore.rules in Firebase Console."
-              : "Could not load your invoices. Check your connection and Firebase setup, then try again.",
-          );
-          setLoading(false);
-        },
-      );
-    });
-
-    return () => {
-      unsubscribeAuth();
-      unsubscribeInvoices?.();
-    };
-  }, []);
-
-  const paidInvoices = invoices.filter((invoice) => invoice.status === "paid");
-  const unpaidInvoices = invoices.filter(
-    (invoice) => invoice.status !== "paid",
-  );
-  const paid = {
-    count: paidInvoices.length,
-    amounts: summarizeAmounts(paidInvoices, invoices),
-  };
-  const unpaid = {
-    count: unpaidInvoices.length,
-    amounts: summarizeAmounts(unpaidInvoices, invoices),
-  };
-  const total = {
-    count: invoices.length,
-    amounts: summarizeAmounts(invoices),
-  };
-  const paidPercent = total.count
-    ? Math.round((paid.count / total.count) * 100)
-    : 0;
-  const unpaidPercent = 100 - paidPercent;
-  const statuses = [
-    {
-      label: "Unpaid invoices",
-      note: "Waiting to be paid",
-      count: unpaid.count,
-      amounts: unpaid.amounts,
-      href: "/dashboard/invoices?status=unpaid",
-      cta: "View unpaid invoices",
-      icon: ClockPaths,
-      tile: "bg-amber-50 text-amber-600",
-    },
-    {
-      label: "Paid invoices",
-      note: "Received so far",
-      count: paid.count,
-      amounts: paid.amounts,
-      href: "/dashboard/invoices?status=paid",
-      cta: "View paid invoices",
-      icon: CheckPaths,
-      tile: "bg-blue-50 text-blue-600",
-    },
-  ];
-
-  if (showSkeleton) return <DashboardSkeleton />;
-
-  return (
-    <div className="mx-auto space-y-6 lg:space-y-8">
-      {/* Header */}
-      <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p
-            className="mb-2 text-base font-medium text-neutral-500"
-            aria-live="off"
-          >
-            {greeting}
-            {firstName && (
-              <>
-                ,{" "}
-                <span className="font-semibold text-blue-700">{firstName}</span>
-              </>
-            )}
-          </p>
-          <h1 className="text-2xl font-semibold tracking-[-0.03em] text-neutral-950 md:text-3xl">
-            Dashboard Overview
-          </h1>
-          <p className="mt-2 text-base text-neutral-500">
-            Here is a quick summary of your invoices.
-          </p>
-        </div>
-
-        {invoices.length > 0 && (
-          <Link
-            href="/dashboard/invoices"
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
-          >
-            <Icon className="h-4 w-4">
-              <path d="M12 5v14M5 12h14" />
-            </Icon>
-            New invoice
-          </Link>
-        )}
-      </div>
-
-      {loadError ? (
-        <p
-          role="alert"
-          className="rounded-xl border border-rose-200 bg-rose-50 p-5 text-sm text-rose-700"
-        >
-          {loadError}
-        </p>
+      {invoicesError ? (
+        <ErrorNotice>{invoicesError}</ErrorNotice>
       ) : invoices.length === 0 ? (
-        <section className="flex min-h-72 flex-col items-center justify-center bg-white px-6 py-16 text-center">
-          <h2 className="text-xl font-semibold text-neutral-950 sm:text-2xl">
-            No invoices yet
-          </h2>
-          <p className="mt-2 max-w-sm text-sm leading-6 text-neutral-500">
-            Create your first invoice to see your balances and payment activity
-            here.
-          </p>
-          <Link
-            href="/dashboard/invoices"
-            className="mt-6 inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
-          >
-            <Icon className="h-4 w-4">
-              <path d="M12 5v14M5 12h14" />
-            </Icon>
-            Create invoice
-          </Link>
-        </section>
+        <Card>
+          <EmptyState
+            icon={FileText}
+            title={
+              hasMultipleBusinesses && !showAllBusinesses
+                ? `No invoices for ${businessName} yet`
+                : "Your dashboard fills in as you invoice"
+            }
+            description="Create your first invoice and Invora will track what's been paid, what's outstanding, and how your revenue grows."
+            action={
+              <>
+                <ButtonLink href="/dashboard/invoices/new?assistant=1" icon={Sparkles}>
+                  Draft with AI
+                </ButtonLink>
+                <ButtonLink href="/dashboard/invoices/new" variant="primary" icon={Plus}>
+                  Create invoice
+                </ButtonLink>
+              </>
+            }
+          />
+          <div className="grid gap-px border-t border-slate-100 bg-slate-100 sm:grid-cols-3">
+            {[
+              ["1", "Set up your business", "Name, address, logos and payment details."],
+              ["2", "Add your clients", "Save contacts once, reuse them on every invoice."],
+              ["3", "Send and get paid", "Share a link or email it, then mark it paid."],
+            ].map(([step, title, text]) => (
+              <div key={step} className="bg-white p-5">
+                <span className="text-xs font-semibold tabular-nums text-brand-600">
+                  Step {step}
+                </span>
+                <p className="mt-1 text-sm font-medium text-ink">{title}</p>
+                <p className="mt-0.5 text-13 text-slate-500">{text}</p>
+              </div>
+            ))}
+          </div>
+        </Card>
       ) : (
         <>
-          {/* Overview: total, split between paid and unpaid */}
-          <section
-            aria-labelledby="overview-heading"
-            className="rounded-4xl bg-blue-600 p-7 text-white sm:p-10"
-          >
-            <div className="flex flex-col gap-8 sm:flex-row sm:items-end sm:justify-between">
-              <div>
-                <h2
-                  id="overview-heading"
-                  className="text-sm font-medium text-blue-100"
-                >
-                  Total invoiced
-                </h2>
-                <p className="mt-3 text-5xl font-semibold tabular-nums sm:text-7xl">
-                  {total.amounts.map(({ currency, amount }) => (
-                    <span key={currency} className="block text-xl md:text-3xl">
-                      {formatCurrencyAmount(amount, currency, "code")}
-                    </span>
-                  ))}
+          {/* KPI cards */}
+          <section aria-label="Financial overview" className="space-y-3">
+            {(currencies.length > 1 || figures.otherCurrencies.length > 0) && (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-slate-500">
+                  Figures in {currency}. Amounts in other currencies are never
+                  combined.
                 </p>
-                <p className="mt-3 text-base text-blue-100">
-                  across {total.count} invoices
-                </p>
+                <CurrencyPicker
+                  currency={currency}
+                  currencies={currencies}
+                  onChange={setCurrency}
+                />
               </div>
-
-              <div className="rounded-2xl bg-white/10 px-5 py-4 sm:text-right">
-                <p className="text-2xl font-semibold tabular-nums tracking-tight">
-                  {paidPercent}%
-                </p>
-                <p className="mt-0.5 text-sm text-blue-100">invoices paid</p>
-              </div>
-            </div>
-
-            {/* Paid vs unpaid, sized by amount */}
-            <div className="mt-10">
-              <div
-                role="img"
-                aria-label={`${paidPercent}% of invoices are paid and ${unpaidPercent}% are unpaid`}
-                className="flex h-4 overflow-hidden rounded-full"
-              >
-                {paid.count > 0 && (
-                  <div
-                    style={{ flex: `${paid.count} 1 0%` }}
-                    className={`bg-white ${unpaid.count > 0 ? "rounded-l-full" : "rounded-full"}`}
-                  />
-                )}
-                {unpaid.count > 0 && (
-                  <div
-                    style={{ flex: `${unpaid.count} 1 0%` }}
-                    className={`bg-amber-300 ${paid.count > 0 ? "rounded-r-full" : "rounded-full"}`}
-                  />
-                )}
-              </div>
-
-              <dl className="mt-6 grid gap-6 sm:grid-cols-2">
-                <div>
-                  <dt className="flex items-center gap-2 text-sm font-medium text-blue-100">
-                    <span className="h-2.5 w-2.5 rounded-full bg-white" />
-                    Paid
-                  </dt>
-                  <dd className="mt-1.5 text-2xl font-semibold tabular-nums tracking-tight">
-                    {paid.amounts.map(({ currency, amount }) => (
-                      <span key={currency} className="block text-lg">
-                        {formatCurrencyAmount(amount, currency, "code")}
-                      </span>
-                    ))}
-                  </dd>
-                  <dd className="mt-0.5 text-sm tabular-nums text-blue-100">
-                    {paid.count} invoices, {paidPercent}% of invoices
-                  </dd>
-                </div>
-                <div>
-                  <dt className="flex items-center gap-2 text-sm font-medium text-blue-100">
-                    <span className="h-2.5 w-2.5 rounded-full bg-amber-300" />
-                    Unpaid
-                  </dt>
-                  <dd className="mt-1.5 text-2xl font-semibold tabular-nums tracking-tight">
-                    {unpaid.amounts.map(({ currency, amount }) => (
-                      <span key={currency} className="block text-lg">
-                        {formatCurrencyAmount(amount, currency, "code")}
-                      </span>
-                    ))}
-                  </dd>
-                  <dd className="mt-0.5 text-sm tabular-nums text-blue-100">
-                    {unpaid.count} invoices, {unpaidPercent}% of invoices
-                  </dd>
-                </div>
-              </dl>
+            )}
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <KpiCard
+                label="Total revenue"
+                icon={Wallet}
+                value={formatMoney(sumAmounts(figures.paid), currency)}
+                sub={`Collected from ${plural(figures.paid.length, "paid invoice")}`}
+                spark={figures.weekly.map((bucket) => bucket.collected)}
+                footer={<Trend change={figures.collectedTrend.change} />}
+                href="/dashboard/analytics"
+              />
+              <KpiCard
+                label="Outstanding"
+                icon={Clock3}
+                tone="warning"
+                value={formatMoney(sumAmounts(figures.open), currency)}
+                sub={`${plural(figures.open.length, "invoice")} awaiting payment`}
+                spark={figures.weekly.map((bucket) => bucket.invoiced)}
+                sparkColor="var(--color-series-invoiced)"
+                footer={
+                  <span className="truncate text-xs text-slate-500">
+                    {figures.nextDue
+                      ? `Next: ${describeDue(figures.nextDue.dueOn, now ?? undefined)}`
+                      : "Nothing coming due"}
+                  </span>
+                }
+                href="/dashboard/invoices?status=unpaid"
+              />
+              <KpiCard
+                label="Paid invoices"
+                icon={CircleCheck}
+                tone="good"
+                value={String(figures.paid.length)}
+                sub={
+                  figures.paid.length + figures.open.length > 0
+                    ? `${Math.round((figures.paid.length / (figures.paid.length + figures.open.length)) * 100)}% of ${currency} invoices`
+                    : "No invoices yet"
+                }
+                footer={<Trend change={figures.paidCountTrend.change} />}
+                href="/dashboard/invoices?status=paid"
+              />
+              <KpiCard
+                label="Overdue"
+                icon={CircleAlert}
+                tone="danger"
+                value={formatMoney(sumAmounts(figures.overdue), currency)}
+                sub={
+                  figures.overdue.length
+                    ? `${plural(figures.overdue.length, "invoice")} past due`
+                    : "Nothing overdue"
+                }
+                footer={
+                  <span className="truncate text-xs text-slate-500">
+                    {figures.oldestOverdue
+                      ? `Oldest: ${describeDue(figures.oldestOverdue.dueOn, now ?? undefined)}`
+                      : "All invoices on schedule"}
+                  </span>
+                }
+                href="/dashboard/invoices?status=overdue"
+              />
             </div>
           </section>
 
-          {/* Status cards: each one opens the matching invoice list */}
-          <div className="grid gap-4 md:grid-cols-2 lg:gap-6">
-            {statuses.map((s) => (
-              <Link
-                key={s.label}
-                href={s.href}
-                className="group flex flex-col rounded-3xl border border-neutral-200 bg-white p-7 transition-colors hover:border-blue-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
-              >
-                <div className="flex items-center gap-3">
-                  <span
-                    className={`flex h-10 w-10 items-center justify-center rounded-xl ${s.tile}`}
+          {/* Revenue + outstanding */}
+          <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
+            <Card>
+              <CardHeader
+                title="Revenue"
+                description={`Invoiced by issue date, collected by payment date · ${currency}`}
+                action={
+                  <Segmented
+                    label="Revenue period"
+                    size="sm"
+                    value={granularity}
+                    onChange={setGranularity}
+                    options={[
+                      { value: "week", label: "Weekly" },
+                      { value: "month", label: "Monthly" },
+                      { value: "year", label: "Yearly" },
+                    ]}
+                  />
+                }
+              />
+              <div className="px-5 pb-5 pt-4">
+                <RevenueChart data={chartData} currency={currency} />
+              </div>
+            </Card>
+
+            <Card className="flex flex-col">
+              <CardHeader
+                title="Outstanding payments"
+                description="Soonest due first"
+                action={
+                  <Link
+                    href="/dashboard/invoices?status=unpaid"
+                    className="text-13 font-medium text-brand-600 hover:text-brand-700"
                   >
-                    <Icon>{s.icon}</Icon>
-                  </span>
-                  <h2 className="text-sm font-medium text-neutral-600">
-                    {s.label}
-                  </h2>
-                </div>
-
-                <div className="mt-7 flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
-                  <div>
-                    <p className="text-2xl font-semibold tabular-nums tracking-tight text-neutral-950">
-                      {s.amounts.map(({ currency, amount }) => (
-                        <span key={currency} className="block text-base">
-                          {formatCurrencyAmount(amount, currency, "code")}
+                    View all
+                  </Link>
+                }
+              />
+              {outstanding.length === 0 ? (
+                <EmptyState
+                  icon={CircleCheck}
+                  title="All caught up"
+                  description="Every invoice has been paid."
+                  className="flex-1 py-10"
+                />
+              ) : (
+                <ul className="mt-3 flex-1 divide-y divide-slate-100 px-2 pb-2">
+                  {outstanding.map((invoice) => (
+                    <li key={invoice.id}>
+                      <Link
+                        href={`/dashboard/invoices/${invoice.id}`}
+                        className="flex items-center gap-3 rounded-lg px-3 py-3 transition-colors hover:bg-slate-50"
+                      >
+                        <span
+                          className={cn(
+                            "h-8 w-1 shrink-0 rounded-full",
+                            invoice.status === "overdue" ? "bg-rose-500" : "bg-amber-400",
+                          )}
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-medium text-ink">
+                            {invoice.client}
+                          </span>
+                          <span
+                            className={cn(
+                              "block text-xs",
+                              invoice.status === "overdue" ? "text-rose-600" : "text-slate-500",
+                            )}
+                          >
+                            {describeDue(invoice.dueOn, now ?? undefined)}
+                          </span>
                         </span>
-                      ))}
-                    </p>
-                    <p className="mt-1 text-sm text-neutral-500">{s.note}</p>
-                  </div>
-                  <p className="flex items-baseline gap-2">
-                    <span className="text-3xl font-semibold tabular-nums tracking-tighter text-neutral-950">
-                      {s.count}
-                    </span>
-                    <span className="text-sm text-neutral-500">invoices</span>
-                  </p>
-                </div>
-
-                <span className="mt-7 inline-flex items-center gap-1 border-t border-neutral-100 pt-5 text-sm font-medium text-blue-600 group-hover:text-blue-700">
-                  {s.cta}
-                  <Icon className="h-4 w-4 transition-transform group-hover:translate-x-0.5 motion-reduce:transition-none">
-                    <path d="m9 6 6 6-6 6" />
-                  </Icon>
-                </span>
-              </Link>
-            ))}
+                        <span className="text-sm font-medium tabular-nums text-ink">
+                          {formatMoney(invoice.amount, invoice.currency)}
+                        </span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
           </div>
 
-          {/* A little information */}
-          <div className="flex items-start gap-3.5 rounded-2xl bg-neutral-50 p-5">
-            <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-blue-600 ring-1 ring-neutral-200">
-              <Icon className="h-4 w-4">
-                <circle cx="12" cy="12" r="9" />
-                <path d="M12 11v5M12 8h.01" />
-              </Icon>
-            </span>
-            <p className="text-sm leading-6 text-neutral-600">
-              <span className="font-medium text-neutral-950">
-                Good to know:{" "}
-              </span>
-              unpaid invoices are ones you have sent that have not been paid
-              yet. Reminders go out automatically before and after the due date,
-              so you do not have to chase them.
-            </p>
+          {/* Recent invoices */}
+          <Card>
+            <CardHeader
+              title="Recent invoices"
+              action={
+                <Link
+                  href="/dashboard/invoices"
+                  className="text-13 font-medium text-brand-600 hover:text-brand-700"
+                >
+                  View all
+                </Link>
+              }
+            />
+            <div className="relative mt-3 overflow-x-auto">
+              <table className="w-full min-w-160 text-left text-sm">
+                <thead>
+                  <tr className="border-y border-slate-100 bg-slate-50/60 text-xs text-slate-500">
+                    <th className="px-5 py-2.5 font-medium">Invoice</th>
+                    <th className="px-3 py-2.5 font-medium">Client</th>
+                    <th className="px-3 py-2.5 font-medium">Issued</th>
+                    <th className="px-3 py-2.5 font-medium">Due</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Amount</th>
+                    <th className="px-3 py-2.5 font-medium">Status</th>
+                    <th className="w-12 px-3 py-2.5">
+                      <span className="sr-only">Actions</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {recent.map((invoice) => (
+                    <tr
+                      key={invoice.id}
+                      onClick={() => router.push(`/dashboard/invoices/${invoice.id}`)}
+                      className="cursor-pointer transition-colors hover:bg-slate-50/70"
+                    >
+                      <td className="px-5 py-3">
+                        <Link
+                          href={`/dashboard/invoices/${invoice.id}`}
+                          onClick={(event) => event.stopPropagation()}
+                          className="font-medium tabular-nums text-ink hover:text-brand-600"
+                        >
+                          {invoice.invoiceNumber}
+                        </Link>
+                      </td>
+                      <td className="max-w-48 truncate px-3 py-3 text-slate-700">{invoice.client}</td>
+                      <td className="whitespace-nowrap px-3 py-3 text-slate-500">
+                        {formatDate(invoice.issuedOn)}
+                      </td>
+                      <td
+                        className={cn(
+                          "whitespace-nowrap px-3 py-3",
+                          invoice.status === "overdue" ? "text-rose-600" : "text-slate-500",
+                        )}
+                      >
+                        {formatDate(invoice.dueOn)}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-3 text-right font-medium tabular-nums text-ink">
+                        {formatMoney(invoice.amount, invoice.currency)}
+                      </td>
+                      <td className="px-3 py-3">
+                        <StatusBadge status={invoice.status} />
+                      </td>
+                      <td className="px-3 py-2" onClick={(event) => event.stopPropagation()}>
+                        <RowMenu
+                          label={`Actions for ${invoice.invoiceNumber}`}
+                          items={actions.actionsFor(invoice)}
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+
+          {/* Activity, clients, quick actions */}
+          <div className="grid gap-6 lg:grid-cols-3">
+            <Card>
+              <CardHeader
+                title="Recent activity"
+                action={
+                  <Link
+                    href="/dashboard/notifications-page"
+                    className="text-13 font-medium text-brand-600 hover:text-brand-700"
+                  >
+                    View all
+                  </Link>
+                }
+              />
+              {activity.length === 0 ? (
+                <p className="px-5 py-8 text-sm text-slate-500">No activity yet.</p>
+              ) : (
+                <ol className="relative mt-4 space-y-4 px-5 pb-5 before:absolute before:bottom-6 before:left-8.5 before:top-2 before:w-px before:bg-slate-100">
+                  {activity.map((notification) => {
+                    const { icon: Icon, className } = notificationIcon(notification.type);
+                    return (
+                      <li key={notification.id} className="relative flex gap-3">
+                        <span
+                          className={cn(
+                            "relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full ring-4 ring-white",
+                            className,
+                          )}
+                        >
+                          <Icon className="h-3.5 w-3.5" />
+                        </span>
+                        <div className="min-w-0 pt-0.5">
+                          <p className="text-13 leading-5 text-slate-700">
+                            {notification.message}
+                          </p>
+                          <p className="text-xs text-slate-400">
+                            {timeAgo(notification.createdAt?.toDate(), now ?? undefined)}
+                          </p>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+            </Card>
+
+            <Card>
+              <CardHeader
+                title="Top clients"
+                description={`By amount invoiced in ${currency}`}
+                action={
+                  <Link
+                    href="/dashboard/clients"
+                    className="text-13 font-medium text-brand-600 hover:text-brand-700"
+                  >
+                    View all
+                  </Link>
+                }
+              />
+              <div className="px-5 pb-5 pt-4">
+                {clients.length === 0 ? (
+                  <p className="py-4 text-sm text-slate-500">No clients yet.</p>
+                ) : (
+                  <RankedBars
+                    format={(value) => formatMoney(value, currency)}
+                    rows={clients.map((client) => ({
+                      key: client.name,
+                      label: client.name,
+                      value: client.invoiced,
+                      detail:
+                        client.outstanding > 0
+                          ? `${formatMoney(client.outstanding, currency)} outstanding`
+                          : `${plural(client.count, "invoice")}, all paid`,
+                    }))}
+                  />
+                )}
+              </div>
+            </Card>
+
+            <Card>
+              <CardHeader title="Quick actions" />
+              <ul className="grid gap-1 p-2 pt-3">
+                {quickActions.map((action) => (
+                  <li key={action.label}>
+                    <Link
+                      href={action.href}
+                      className="group flex items-center gap-3 rounded-lg p-3 transition-colors hover:bg-slate-50"
+                    >
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition-colors group-hover:border-brand-200 group-hover:text-brand-600">
+                        <action.icon className="h-4 w-4" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-sm font-medium text-ink">{action.label}</span>
+                        <span className="block truncate text-xs text-slate-500">
+                          {action.description}
+                        </span>
+                      </span>
+                      <ArrowRight className="h-4 w-4 text-slate-300 transition-[color,transform] group-hover:translate-x-0.5 group-hover:text-brand-600" />
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </Card>
           </div>
         </>
       )}
+      {actions.dialogs}
     </div>
   );
 }

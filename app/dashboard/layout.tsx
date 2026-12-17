@@ -396,6 +396,23 @@ function MobileHeader() {
   );
 }
 
+/*
+ * The bar's top edge dips into a notch around the "+" button, with rounded
+ * shoulders, and the page shows through the notch. The notch is drawn as an
+ * SVG, 140px wide, centred under the middle tab; the bar to either side is
+ * plain white with a top border, so the two join seamlessly.
+ *
+ * Geometry (SVG units = px): the button is 48px (radius 24) and its centre
+ * sits 22px below the bar's top edge, level with the tab icons, at x = 70.
+ * Under it the notch follows a circle of radius 29 around that centre (a 5px
+ * gap), from 150° round the bottom to 30°, i.e. from (44.9, 36.5) to
+ * (95.1, 36.5). Long, gentle curves rise from those points to the top edge at
+ * x = 11 and x = 129, flat where they leave the edge and tangent to the circle
+ * where they meet it, so there are no visible corners.
+ */
+const NOTCH_EDGE =
+  "M0 0.5 H11 C29 0.5 37.9 24.4 44.9 36.5 A29 29 0 0 0 95.1 36.5 C102.1 24.4 111 0.5 129 0.5 H140";
+
 function BottomNav() {
   const pathname = usePathname();
   const tabs = [mobileTabs[0], mobileTabs[1], null, mobileTabs[2], mobileTabs[3]];
@@ -403,19 +420,39 @@ function BottomNav() {
   return (
     <nav
       aria-label="Main"
-      className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/80 bg-white pb-[env(safe-area-inset-bottom)] lg:hidden"
+      className="fixed inset-x-0 bottom-0 z-30 pb-[env(safe-area-inset-bottom)] lg:hidden"
     >
-      <ul className="mx-auto flex max-w-md items-stretch justify-around px-1">
+      {/* Bar background with the notch */}
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex">
+        <div className="flex-1 border-t border-slate-200 bg-white" />
+        <div className="flex w-35 shrink-0 flex-col">
+          <svg viewBox="0 0 140 64" className="block h-16 w-35 shrink-0 overflow-visible">
+            <path d={`${NOTCH_EDGE} V64 H0 Z`} fill="white" />
+            <path
+              d={NOTCH_EDGE}
+              fill="none"
+              className="stroke-slate-200"
+              strokeWidth="1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <div className="flex-1 bg-white" />
+        </div>
+        <div className="flex-1 border-t border-slate-200 bg-white" />
+      </div>
+
+      <ul className="relative mx-auto flex max-w-md items-stretch justify-around px-1">
         {tabs.map((item) => {
           if (!item) {
             return (
-              <li key="create" className="flex flex-1 items-center justify-center">
+              <li key="create" className="relative flex-1">
                 <Link
                   href="/dashboard/invoices/new"
                   aria-label="Create invoice"
-                  className="flex h-11 w-11 items-center justify-center rounded-xl bg-brand-600 text-white transition-[background-color,transform] active:scale-95 hover:bg-brand-700"
+                  className="absolute left-1/2 top-5.5 flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-brand-600 text-white transition-[background-color,transform] hover:bg-brand-700 active:scale-95 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-200"
                 >
-                  <Plus className="h-5 w-5" />
+                  <Plus className="h-6 w-6" aria-hidden="true" />
                 </Link>
               </li>
             );
